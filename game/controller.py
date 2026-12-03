@@ -1,376 +1,383 @@
-"""입력(위/아래/좌/우/A/B)을 게임의 메뉴와 상태 변화에 연결한다.
+"""버튼 입력을 지금 화면에서 할 일로 바꾼다 (식당의 직원).
 
-비유하면 Controller는 리모컨을 받은 진행자다.
-자원 계산은 Game, 글씨/그림 그리기는 Renderer가 담당한다.
+self.screen에 지금 화면 이름("room", "evening" …)이 적혀 있고,
+handle()은 그 이름으로 담당 함수를 골라 버튼을 넘긴다. 화면을 바꿀 땐 self.screen = "..." 한 줄이면 된다.
+규칙 계산(사건이 있나, 출발할 수 있나)은 전부 Game(self.game)에 묻고, Controller는 화면만 바꾼다.
+
+    버튼 이름: "up" "down" "left" "right" "confirm"(A) "cancel"(B)
 """
 
 from pathlib import Path
 
-from expedition import GEAR
-from game import EVENTS, ROOMS, STORY, TERRAINS, Game
+from game import EVENTS, ROOMS, TERRAINS, Game
+from story import STORY
 
-LOOKS = 2   # 방 하나를 몇 번에 나눠 둘러보는가 (0=왼쪽, 1=오른쪽). 방 그림이 화면보다 넓다.
+STEP = {"left": -1, "right": 1, "up": -1, "down": 1}   # 버튼 → 움직일 칸 수
+PER_ROW = 4                 # 캡슐과 저녁 화면 얼굴은 한 줄에 4명
 
 
 class Controller:
-    """현재 보고 있는 화면과 커서 위치를 기억한다."""
-
     def __init__(self, paginate, save_path):
-        # 실제 자원, 선원 정보는 Game 객체 안에 보관한다.
         self.game = Game()
-        self.paginate = paginate
+        self.paginate = paginate              # 대사를 화면 크기에 맞게 쪽으로 나누는 함수 (Renderer가 준다)
         self.save_path = Path(save_path)
-        # screen은 title/room/pods/talk/orders/dialogue/choice/confirm/launch/evening/report/end 중 하나다.
+        self.scene_dir = self.save_path.parent / "scenes"   # 발표 장면 (tools/make_scenes.py가 만든다)
         self.screen = "title"
-        # cursor = 현재 선택한 메뉴 번호(0부터 시작).
-        self.cursor = 0
-        self.room_index = ROOMS.index("동면실")
-        self.look = 0
-        self.step = 1             # 마지막으로 움직인 방향 (+1 오른쪽, -1 왼쪽). 화면 밀기 방향에 쓴다.
-        self.message = ""
-        self.pages = []
-        self.page_index = 0
-        self.after_dialogue = "room"
-        self.event_id = None      # 지금 선택지를 고르는 사건
-        self.talk_with = []       # 말 걸기: 이 방에 있는 사람 이름들
-        self.talk_index = 0       # 말 걸기: 지금 말 거는 사람 번호
-        self.fed = []             # 저녁 화면: 먹일 사람 이름
-        self.land = None          # 저녁 화면: 탐사 보낼 지형 (None = 안 보냄)
-        self.who = 0              # 저녁 화면: 보낼 사람 선택 번호
-        self.gear = []            # 저녁 화면: 들려 보낼 장비
+        self.cursor = 0                       # 메뉴에서 고른 줄 번호. 저녁 화면에서는 [줄, 칸]
+        self.room_index = ROOMS.index("동면실")   # 지금 있는 방의 번호 (처음엔 동면실)
+        self.message = ""                     # 방 화면 알림 ("!" = 사건이 남아서 하루를 못 마친다)
+        self.pages = []                       # 대사를 쪽으로 나눈 것
+        self.page_index = 0                   # 지금 보는 쪽
+        self.after_dialogue = "room"          # 대사를 다 읽으면 갈 화면
+        self.diary = []                       # 아침 일지 쪽들
+        self.diary_index = 0
+        self.event_id = None                  # 지금 선택지를 고르는 사건
+        self.order_rows = []                  # 지시 메뉴의 줄들 [(종류, 이름, 지시 id), ...]
+        self.fed = []                         # 저녁 화면: 먹일 사람 이름
+        self.land = None                      # 저녁 화면: 보낼 지형 (None = 안 보냄)
+        self.who = 0                          # 저녁 화면: 보낼 사람 순번
+
+    def handle(self, action):
+        """버튼 하나를 처리한다. 사전에서 지금 화면의 담당 함수를 찾아 부른다."""
+        handlers = {
+            "title": self._title,
+            "scenes": self._scenes,
+            "dialogue": self._dialogue,
+            "room": self._room,
+            "pods": self._pods,
+            "choice": self._choice,
+            "orders": self._orders,
+            "launch": self._launch,
+            "confirm": self._confirm,
+            "evening": self._evening,
+            "report": self._report,
+            "diary": self._diary,
+            "end": self._end,
+        }
+        handler = handlers[self.screen]
+        handler(action)
 
     def dialogue(self, lines, after):
-        """대사를 페이지로 나누고, 끝난 뒤 돌아갈 화면을 저장한다."""
+        """대사를 쪽으로 나눠 보여 주고, 다 읽으면 after 화면으로. 대사가 없으면 바로 after."""
         self.pages = self.paginate(lines)
         self.page_index = 0
         self.after_dialogue = after
-        self.screen = "dialogue" if self.pages else after
+        if len(self.pages) > 0:
+            self.screen = "dialogue"
+        else:
+            self.screen = after
 
-    def start(self):
-        """새 게임을 만들고 프롤로그를 보여 준다. 첫 화면은 동면실. (조작 안내는 타이틀 메뉴에서)"""
-        self.game = Game()
-        self.room_index, self.look = ROOMS.index("동면실"), 0
-        self.cursor = 0
-        self.message = ""
-        self.dialogue(STORY["prologue"], "room")
+    def move(self, action, count):
+        """메뉴 커서 이동. % 덕분에 맨 위에서 위로 가면 맨 아래로 간다."""
+        self.cursor = (self.cursor + STEP[action]) % count
 
     def save(self):
-        """Game.save에 저장을 맡기고 결과 메시지만 바꾼다."""
         try:
             self.game.save(self.save_path)
-            self.message = "밤 정산을 저장했습니다."
         except OSError:
-            self.message = "저장 실패. 폴더의 쓰기 권한을 확인하세요."
+            self.message = "저장 실패"
 
-    def handle(self, action):
-        """하나의 입력만 처리한다. 조이스틱과 키보드는 같은 이름을 사용한다."""
-        # 화면마다 같은 A 버튼도 의미가 다르다 (타이틀=시작, 방=살펴보기 등).
-        if self.screen == "title":
-            self._title(action)
-        elif self.screen == "dialogue":
-            # 대화 화면에서는 A=다음 페이지, B=이전 페이지.
-            if action == "confirm":
-                self.page_index += 1
-                if self.page_index == len(self.pages):
-                    self.screen = self.after_dialogue
-            elif action == "cancel" and self.page_index:
-                self.page_index -= 1
-        elif self.screen == "room":
-            self._room(action)
-        elif self.screen == "pods":
-            self._pods(action)
-        elif self.screen == "choice":
-            self._choice(action)
-        elif self.screen == "talk":
-            self._talk(action)
-        elif self.screen == "orders":
-            self._orders(action)
-        elif self.screen == "launch":
-            # 출발할까요? A=예(탈출 엔딩), B=아니요(방으로)
-            if action == "confirm" and self.game.launch():
-                self.save()
-                self._show_ending()
-            elif action == "cancel":
-                self.screen = "room"
-        elif self.screen == "confirm":
-            # 하루를 마칠까요? A=예(저녁 화면), B=아니요(방으로)
-            if action == "confirm":
-                self._open_evening()
-            elif action == "cancel":
-                self.screen = "room"
-        elif self.screen == "evening":
-            self._evening(action)
-        elif self.screen == "report":
-            if action in ("up", "down"):
-                self.cursor = max(0, min(len(self.game.report),
-                                        self.cursor + (1 if action == "down" else -1)))
-            elif action == "confirm":
-                self.game.next_day()
-                if self.game.phase == "end":
-                    self._show_ending()               # 30일 폭풍, 투표, 전원 사망
-                    return
-                self.screen = "room"
-                self.cursor = 0
-                count = len(self.game.today)
-                self.message = f"오늘 일어난 일 {count}건" if count else ""
-                news = self.game.take_news()          # 탐사에서 돌아온 사람의 이야기
-                if news and self.screen == "room":
-                    self.dialogue(news, "room")
-        elif self.screen == "end" and action == "confirm":
-            self.screen = "title"
-            self.cursor = 0
-
-    def _show_ending(self):
-        """엔딩 장면 대사를 보여 주고, 다 읽으면 엔딩 결과 화면으로."""
-        ending = self.game.ending_info()
-        self.cursor = 0
-        self.dialogue(ending.scene if ending else [], "end")
-
-    # ------------------------------------------------------------ 화면별 입력
+    # ------------------------------------------------------------ 타이틀
     def title_items(self):
-        """타이틀 메뉴: 새로 시작, (저장이 있으면) 이어서 하기, 조작 안내."""
+        """타이틀 메뉴: 새로 시작, (저장이 있으면) 이어서 하기, (장면이 있으면) 발표 장면, 조작 안내."""
         items = ["new"]
         if self.save_path.exists():
             items.append("continue")
-        return items + ["help"]
+        if len(self.scene_files()) > 0:
+            items.append("scenes")
+        items.append("help")
+        return items
+
+    def scene_files(self):
+        if not self.scene_dir.is_dir():
+            return []
+        return sorted(self.scene_dir.glob("*.json"))
 
     def _title(self, action):
         items = self.title_items()
-        if action in ("up", "down"):
-            self.cursor = (self.cursor + (1 if action == "down" else -1)) % len(items)
+        if action == "up" or action == "down":
+            self.move(action, len(items))
         elif action == "confirm":
-            choice = items[self.cursor]
-            if choice == "new":
+            item = items[self.cursor]
+            if item == "new":
                 self.start()
-                return
-            if choice == "help":
-                # 조작 안내는 게임 시작과 따로, 타이틀 메뉴에서 원할 때 본다.
-                self.dialogue(STORY["tutorial"], "title")
-                return
-            try:
-                self.game = Game.load(self.save_path)
-                self.screen = "room" if self.game.phase == "day" else self.game.phase
+            elif item == "continue":
+                self.load(self.save_path)
+            elif item == "scenes":
+                self.screen = "scenes"
                 self.cursor = 0
-                self.message = "저장한 진행을 불러왔습니다."
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                self.message = "저장을 읽지 못했습니다. 새로 시작할 수 있어요."
-
-    def _room(self, action):
-        """방: 좌우=둘러보기, A=사건/캡슐/살펴보기, B=함선 메뉴."""
-        room = ROOMS[self.room_index]
-        if action in ("left", "right"):
-            self.message = ""
-            self._look_around(1 if action == "right" else -1)
-        elif action == "confirm":
-            event_id = self.game.event_in(room)
-            if event_id:
-                # 사건(!)이 있으면 장면을 보여 주고, 다 읽으면 선택지 화면으로 간다.
-                self.event_id = event_id
-                self.cursor = 0
-                self.dialogue(EVENTS[event_id].scene, "choice")
-            elif room == "동면실":
-                self.screen = "pods"
-                self.cursor = 0
-            elif room == "함교" and self.game.can_launch():
-                self.screen = "launch"                # 엔진이 다 고쳐졌다: 출발할까요?
-            elif self.game.people_in(room):
-                # 방에 사람이 있으면 말 걸기. 여러 명이면 좌우로 바꾼다.
-                self.talk_with = [person.name for person in self.game.people_in(room)]
-                self.talk_index = 0
-                self.cursor = 0
-                self.screen = "talk"
             else:
-                self.dialogue(self.game.inspect(room), "room")
+                self.dialogue(STORY["tutorial"], "title")
+
+    def _scenes(self, action):
+        """발표 장면 고르기. 장면 파일은 그대로 두고, 이어서 하는 진행은 save.json에 저장된다."""
+        files = self.scene_files()
+        if action == "up" or action == "down":
+            self.move(action, len(files))
+        elif action == "confirm":
+            self.load(files[self.cursor])
         elif action == "cancel":
-            # B = 하루 마치기. 사건이 남아 있으면 넘어가지 않고 어디 남았는지 알려 준다.
-            waiting = self.game.open_events()
-            if waiting:
-                rooms = ", ".join(EVENTS[event_id].room for event_id in waiting)
-                self.message = f"남은 일: {rooms}"
+            self.screen = "title"
+            self.cursor = 0
+
+    def start(self):
+        """새 게임: 프롤로그를 보여 주고 동면실에서 시작한다."""
+        self.game = Game()
+        self.room_index = ROOMS.index("동면실")
+        self.dialogue(STORY["prologue"], "room")
+
+    def load(self, path):
+        try:
+            self.game = Game.load(path)
+        except (OSError, ValueError, KeyError, TypeError):
+            self.message = "저장을 읽지 못했습니다."
+            return
+        if self.game.phase == "day":
+            self.screen = "room"
+        else:
+            self.screen = self.game.phase
+        self.cursor = 0
+
+    # ------------------------------------------------------------ 낮: 방
+    def _room(self, action):
+        """좌우 = 옆 방, A = 이 방에서 할 일, B = 하루 마치기 (사건이 남았으면 못 마친다)."""
+        if action == "left" or action == "right":
+            # % len(ROOMS): 에어록(6) 다음은 함교(0), 함교에서 왼쪽은 에어록. 방 7개가 고리처럼 이어진다.
+            self.room_index = (self.room_index + STEP[action]) % len(ROOMS)
+            self.message = ""
+        elif action == "confirm":
+            self._act_in(ROOMS[self.room_index])
+        elif action == "cancel":
+            if len(self.game.open_events()) > 0:
+                self.message = "!"           # 방 화면 아래에 노란 !가 떠서 남은 사건을 알린다
             else:
                 self.screen = "confirm"
 
-    def _look_around(self, step):
-        """방 안을 옆으로 둘러본다. 방 끝을 넘으면 옆 방으로, 마지막 방 다음은 첫 방이다."""
-        self.step = step
-        self.look += step
-        if self.look >= LOOKS:                         # 오른쪽 끝을 넘었다
-            self.room_index = (self.room_index + 1) % len(ROOMS)
-            self.look = 0                              # 다음 방의 왼쪽부터 보인다
-        elif self.look < 0:                            # 왼쪽 끝을 넘었다
-            self.room_index = (self.room_index - 1) % len(ROOMS)
-            self.look = LOOKS - 1                      # 이전 방의 오른쪽부터 보인다
-
-    # ------------------------------------------------------------ 말 걸기
-    def talking_to(self):
-        """지금 말 거는 사람 (Crew)."""
-        return self.game.find(self.talk_with[self.talk_index % len(self.talk_with)])
-
-    def talk_items(self):
-        """말 걸기 메뉴: 이야기하기, (지시가 있는 사람이면) 지시하기, 살펴보기."""
-        items = ["chat"]
-        if self.game.orders_for(self.talking_to()):
-            items.append("order")
-        return items + ["look"]
-
-    def _talk(self, action):
-        """말 걸기 메뉴. 위아래=고르기, 좌우=사람 바꾸기, A=결정, B=방으로."""
-        items = self.talk_items()
-        if action in ("up", "down"):
-            self.cursor = (self.cursor + (1 if action == "down" else -1)) % len(items)
-        elif action in ("left", "right") and len(self.talk_with) > 1:
-            self.talk_index = (self.talk_index + (1 if action == "right" else -1)) % len(self.talk_with)
+    def _act_in(self, room):
+        """먼저 할 일부터 차례로: 사건 → 동면실 캡슐 → 함교 출발 → 지시할 사람이 있으면 지시 메뉴 → 방 살펴보기."""
+        event_id = self.game.event_in(room)
+        if event_id is not None:
+            self.event_id = event_id
             self.cursor = 0
-        elif action == "cancel":
-            self.screen = "room"
-        elif action == "confirm":
-            item = items[min(self.cursor, len(items) - 1)]
-            if item == "chat":
-                self.dialogue(self.game.chat(self.talking_to()), "talk")
-            elif item == "order":
+            self.dialogue(EVENTS[event_id].scene, "choice")    # 장면 대사를 다 읽으면 선택지
+        elif room == "동면실":
+            self.screen = "pods"
+            self.cursor = 0
+        elif room == "함교" and self.game.can_launch():
+            self.screen = "launch"
+        else:
+            self.order_rows = self._make_order_rows(room)
+            if len(self.order_rows) > 0:
                 self.screen = "orders"
                 self.cursor = 0
             else:
-                self.dialogue(self.game.inspect(ROOMS[self.room_index]), "talk")
+                self.dialogue(self.game.room_lines(room), "room")
 
-    def order_items(self):
-        """지시 목록: 그 사람에게 내릴 수 있는 지시들 + 맨 끝 '지시 거두기'(None)."""
-        return [order.id for order in self.game.orders_for(self.talking_to())] + [None]
+    def _make_order_rows(self, room):
+        """지시 메뉴: 그 방 사람들의 지시들, 걸린 지시가 있으면 거두기, 맨 끝은 살펴보기.
+        지시할 수 있는 사람이 없으면 빈 목록 (그럼 바로 살펴보기)."""
+        rows = []
+        for person in self.game.people_in(room):
+            for order in self.game.orders_for(person):
+                rows.append(("order", person.name, order.id))
+            if person.order != "":
+                rows.append(("clear", person.name, ""))
+        if len(rows) > 0:
+            rows.append(("look", "", ""))
+        return rows
 
     def _orders(self, action):
-        """지시 고르기. A=그 지시를 건다(이미 걸린 것을 고르면 그대로), 맨 끝은 거두기. B=메뉴로."""
-        items = self.order_items()
-        if action in ("up", "down"):
-            self.cursor = (self.cursor + (1 if action == "down" else -1)) % len(items)
+        """지시 메뉴. 위아래로 고르고 A: 지시를 건다 / 거둔다 / 살펴본다. B는 방으로."""
+        if action == "up" or action == "down":
+            self.move(action, len(self.order_rows))
         elif action == "cancel":
-            self.screen = "talk"
-            self.cursor = 0
+            self.screen = "room"
         elif action == "confirm":
-            person = self.talking_to()
-            say = self.game.set_order(person, items[self.cursor] or "")
-            self.cursor = 0
-            self.dialogue(say, "talk")
+            kind, name, order_id = self.order_rows[self.cursor]
+            if kind == "look":
+                self.dialogue(self.game.room_lines(ROOMS[self.room_index]), "room")
+                return
+            say = self.game.set_order(self.game.find(name), order_id)
+            if len(say) == 0:
+                say = [["", f"{name}의 지시를 거뒀다."]]
+            self.dialogue(say, "room")
 
     def _pods(self, action):
-        """동면실 캡슐 고르기. 좌우=옆 캡슐, 위아래=윗줄/아랫줄, A=깨우기/재우기, B=돌아가기."""
-        if action in ("left", "right"):
-            self.cursor = (self.cursor + (1 if action == "right" else -1)) % 8
-        elif action in ("up", "down"):
-            self.cursor = (self.cursor + 4) % 8
+        """캡슐 8개 (위 4개, 아래 4개). 좌우·위아래로 고르고 A = 깨우기/재우기."""
+        if action == "left" or action == "right":
+            self.cursor = (self.cursor + STEP[action]) % 8
+        elif action == "up" or action == "down":
+            self.cursor = (self.cursor + PER_ROW) % 8        # 윗줄 ↔ 아랫줄
         elif action == "cancel":
             self.screen = "room"
         elif action == "confirm":
             person = self.game.crew[self.cursor]
-            message = self.game.hibernate(self.cursor) if person.awake else self.game.wake(self.cursor)
+            if person.awake:
+                message = self.game.hibernate(self.cursor)
+            else:
+                message = self.game.wake(self.cursor)
             self.dialogue([["노아", message]], "pods")
 
     def _choice(self, action):
-        """사건 선택지. 위아래=고르기, A=결정. 사건은 꼭 골라야 하므로 B는 방으로 잠시 물러날 뿐이다."""
+        """사건 선택지. 사건은 꼭 골라야 하므로 B는 잠시 방으로 물러날 뿐이다 (사건은 남아 있다)."""
         choices = self.game.choices(self.event_id)
-        if action in ("up", "down"):
-            self.cursor = (self.cursor + (1 if action == "down" else -1)) % len(choices)
-        elif action == "cancel":
-            self.screen = "room"                       # 사건은 그대로 남아 있다
-        elif action == "confirm":
-            result = self.game.resolve(self.event_id, self.cursor)
-            self.event_id = None
-            self.dialogue(result, "room")
-
-    # ------------------------------------------------------------ 저녁 화면
-    # 저녁 화면은 그림만으로 고른다. 줄(row)과 칸(col)으로 커서를 움직인다.
-    #   얼굴 줄(4명씩)  : A = 통조림 켜기/끄기 (먹인다/굶긴다)
-    #   지형 줄          : 좌우 = 지형 4개 + 안 보냄
-    #   보낼 사람 줄     : 좌우 = 사람 바꾸기 (지형을 골랐을 때만)
-    #   맨 아래 줄       : 장비 아이콘들(A = 넣기/빼기) + 달(A = 밤으로)
-    def evening_rows(self):
-        """저녁 화면의 줄 목록: [(종류, 칸 목록), ...]."""
-        names = [person.name for person in self.game.eaters()]
-        rows = [("crew", names[start:start + 4]) for start in range(0, len(names), 4)]
-        rows.append(("land", self.lands()))
-        bottom = ["night"]
-        if self.trip_choice():
-            rows.append(("who", ["who"]))
-            bottom = list(GEAR) + ["night"]
-        rows.append(("bottom", bottom))
-        return rows
-
-    def lands(self):
-        """지형 줄의 칸: 지형 4개 + 맨 끝 '안 보냄'(None). 아무도 못 나가면 '안 보냄'뿐."""
-        if not self.game.trips():
-            return [None]
-        return list(TERRAINS) + [None]
-
-    def explorers(self, land):
-        """그 지형에 보낼 수 있는 사람 번호들. 전문가가 있으면 맨 앞에."""
-        people = [index for place, index in self.game.trips() if place == land]
-        people.sort(key=lambda index: self.game.crew[index].name != TERRAINS[land].expert)
-        return people
-
-    def trip_choice(self):
-        """지금 고른 탐사 (지형, 선원 번호, 장비 목록). 안 보내면 None."""
-        if self.land is None:
-            return None
-        people = self.explorers(self.land)
-        if not people:
-            return None
-        return self.land, people[self.who % len(people)], list(self.gear)
-
-    def food_left(self):
-        """배급하고 남는 식량 (비상식량을 챙기기 전)."""
-        return self.game.food - len(self.fed)
-
-    def _open_evening(self):
-        """저녁 화면을 연다. 기본값: 식량이 되는 만큼 먹이고, 탐사는 안 보내고, 커서는 달(밤으로)."""
-        self.fed = self.game.default_fed()
-        self.land, self.who, self.gear = None, 0, []
-        self.screen = "evening"
-        rows = self.evening_rows()
-        self.cursor = [len(rows) - 1, len(rows[-1][1]) - 1]
-        self.message = ""
-
-    def _evening(self, action):
-        """저녁 화면 입력."""
-        rows = self.evening_rows()
-        row, col = self.cursor
-        kind, cells = rows[row]
-        if action in ("up", "down"):
-            row = (row + (1 if action == "down" else -1)) % len(rows)
-            if rows[row][0] == "land":
-                col = rows[row][1].index(self.land)       # 지형 줄에선 지금 고른 지형에 커서
-            else:
-                col = min(col, len(rows[row][1]) - 1)
-            self.cursor = [row, col]
-        elif action in ("left", "right"):
-            step = 1 if action == "right" else -1
-            if kind == "who":
-                self.who += step
-            else:
-                col = (col + step) % len(cells)
-                self.cursor = [row, col]
-                if kind == "land":
-                    # 지형은 커서가 가리키는 것이 바로 선택된다.
-                    self.land, self.who, self.gear = cells[col], 0, []
+        if action == "up" or action == "down":
+            self.move(action, len(choices))
         elif action == "cancel":
             self.screen = "room"
         elif action == "confirm":
-            cell = cells[col]
-            if kind == "crew":
-                if cell in self.fed:
-                    self.fed.remove(cell)
-                elif self.food_left() > 0:
-                    self.fed.append(cell)
-                self._drop_unaffordable_gear()
-            elif kind == "bottom" and cell != "night":
-                trial = [item for item in self.gear if item != cell] if cell in self.gear else self.gear + [cell]
-                if self.game.gear_ok(self.land, trial, self.food_left()):
-                    self.gear = trial
-            elif kind == "bottom":
-                event = self.game.finish_day(self.fed, self.trip_choice())
-                self.cursor = 0
-                self.save()
-                self.dialogue(event, "report")
+            result = self.game.resolve(self.event_id, self.cursor)
+            self.dialogue(result, "room")
 
-    def _drop_unaffordable_gear(self):
-        """먹일 사람이 늘어 비상식량을 챙길 식량이 모자라면 비상식량을 뺀다."""
-        if self.land and not self.game.gear_ok(self.land, self.gear, self.food_left()):
-            self.gear = [item for item in self.gear if item != "비상식량"]
+    def _dialogue(self, action):
+        """A = 다음 쪽 (마지막 쪽 다음엔 after 화면으로), B = 앞 쪽."""
+        if action == "confirm":
+            self.page_index = self.page_index + 1
+            if self.page_index == len(self.pages):
+                self.screen = self.after_dialogue
+        elif action == "cancel" and self.page_index > 0:
+            self.page_index = self.page_index - 1
+
+    def _show_ending(self):
+        """엔딩 장면 대사를 보여 주고, 다 읽으면 엔딩 화면으로."""
+        ending = self.game.ending_info()
+        if ending is not None:
+            self.dialogue(ending.scene, "end")
+        else:
+            self.dialogue([], "end")
+
+    def _launch(self, action):
+        """출발할까요? A = 출발 → 엔딩 장면, B = 방으로."""
+        if action == "confirm":
+            if self.game.launch():
+                self.save()
+                self._show_ending()
+        elif action == "cancel":
+            self.screen = "room"
+
+    def _confirm(self, action):
+        """하루를 마칠까요? A = 저녁 화면 (처음 값: 먹일 수 있는 만큼 먹이고, 탐사는 안 보냄)."""
+        if action == "confirm":
+            self.fed = self.game.default_fed()
+            self.land = None
+            self.who = 0
+            self.screen = "evening"
+            rows = self.evening_rows()
+            self.cursor = [len(rows) - 1, 0]     # 커서는 맨 아래 달(밤으로)에서 시작
+        elif action == "cancel":
+            self.screen = "room"
+
+    # ------------------------------------------------------------ 저녁
+    def evening_rows(self):
+        """저녁 화면의 줄: [(종류, 칸 목록), ...]
+            얼굴 줄(4명씩)  : A = 통조림 켜기/끄기 (먹인다/굶긴다)
+            지형 줄          : 좌우 = 지형 4개 + 안 보냄(None)
+            보낼 사람 줄     : 좌우 = 사람 바꾸기 (지형을 골랐을 때만 생긴다)
+            달 줄            : A = 밤으로"""
+        names = []
+        for person in self.game.eaters():
+            names.append(person.name)
+        rows = []
+        for start in range(0, len(names), PER_ROW):       # 0, 4, 8 … 4명씩 끊어서
+            rows.append(("crew", names[start:start + PER_ROW]))
+        if len(self.game.trips()) > 0:
+            lands = []
+            for land in TERRAINS:
+                lands.append(land)
+            lands.append(None)
+            rows.append(("land", lands))
+        else:
+            rows.append(("land", [None]))
+        if self.trip_choice() is not None:
+            rows.append(("who", ["who"]))
+        rows.append(("night", ["night"]))
+        return rows
+
+    def explorers(self, land):
+        """그 지형에 보낼 수 있는 사람 번호. 전문가가 있으면 맨 앞에 둔다."""
+        expert_first = []
+        others = []
+        for place, index in self.game.trips():
+            if place != land:
+                continue
+            if self.game.crew[index].name == TERRAINS[land].expert:
+                expert_first.append(index)
+            else:
+                others.append(index)
+        return expert_first + others
+
+    def trip_choice(self):
+        """지금 고른 탐사 (지형, 선원 번호). 안 보내면 None."""
+        if self.land is None:
+            return None
+        people = self.explorers(self.land)
+        if len(people) == 0:
+            return None
+        return (self.land, people[self.who % len(people)])
+
+    def _evening(self, action):
+        rows = self.evening_rows()
+        row = self.cursor[0]
+        column = self.cursor[1]
+        kind = rows[row][0]
+        cells = rows[row][1]
+        if action == "up" or action == "down":
+            row = (row + STEP[action]) % len(rows)
+            new_kind = rows[row][0]
+            cells = rows[row][1]
+            if new_kind == "land":
+                column = cells.index(self.land)     # 지형 줄로 오면 고른 지형에 커서
+            elif column > len(cells) - 1:
+                column = len(cells) - 1             # 줄이 짧으면 마지막 칸으로
+        elif action == "left" or action == "right":
+            if kind == "who":
+                self.who = self.who + STEP[action]
+            else:
+                column = (column + STEP[action]) % len(cells)
+                if kind == "land":
+                    self.land = cells[column]
+                    self.who = 0                    # 지형이 바뀌면 보낼 사람도 처음부터
+        elif action == "cancel":
+            self.screen = "room"
+        elif action == "confirm" and kind == "crew":
+            name = cells[column]
+            if name in self.fed:
+                self.fed.remove(name)
+            elif len(self.fed) < self.game.food:    # 식량이 남아 있을 때만 켤 수 있다
+                self.fed.append(name)
+        elif action == "confirm" and kind == "night":
+            lines = self.game.finish_day(self.fed, self.trip_choice())
+            self.save()                             # 밤 정산 때 자동 저장
+            self.cursor = 0
+            self.dialogue(lines, "report")          # 위험이 덮쳤으면 그 대사부터
+            return
+        self.cursor = [row, column]
+
+    # ------------------------------------------------------------ 밤 정산, 아침 일지, 엔딩
+    def _report(self, action):
+        """밤 정산에서 A → 다음 날. 끝났으면 엔딩, 아니면 아침 일지."""
+        if action != "confirm":
+            return
+        self.game.next_day()
+        if self.game.phase == "end":
+            self._show_ending()
+            return
+        self.diary = self.game.diary_pages()
+        self.diary_index = 0
+        self.screen = "diary"
+
+    def _diary(self, action):
+        """좌우로 넘기고, 마지막 쪽에서 A(언제든 B)를 누르면 덮는다. 탐사 귀환 대사가 있으면 이어서."""
+        last = len(self.diary) - 1
+        if action == "left":
+            if self.diary_index > 0:
+                self.diary_index = self.diary_index - 1
+        elif (action == "right" or action == "confirm") and self.diary_index < last:
+            self.diary_index = self.diary_index + 1
+        elif action == "confirm" or action == "cancel":
+            self.dialogue(self.game.journal.take_news(), "room")
+
+    def _end(self, action):
+        if action == "confirm":
+            self.screen = "title"
+            self.cursor = 0

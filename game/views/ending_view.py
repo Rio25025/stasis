@@ -1,9 +1,4 @@
-"""엔딩 결과 화면: 엔딩 제목, 며칠째에 끝났나, 그리고 여덟 명의 결말을 얼굴로.
-
-    살아남음      : 얼굴
-    죽음          : 흐린 얼굴 + 해골
-    남겨짐(탐사 중): 흐린 얼굴 + 배낭
-"""
+"""엔딩: 제목, 끝난 날, 여덟 명의 결말 (얼굴 / 흐린 얼굴 + 해골 / 흐린 얼굴 + 배낭)."""
 
 from PIL import Image, ImageDraw
 
@@ -12,29 +7,31 @@ from style import ACCENT, INK
 
 class EndingView:
     def __init__(self, renderer):
-        self.r = renderer
+        self.renderer = renderer
 
     def draw(self, image, app):
-        r = self.r
+        renderer = self.renderer
         game = app.game
         ending = game.ending_info()
         draw = ImageDraw.Draw(image)
-        r.text(draw, (14, 30), ending.title if ending else "끝", ACCENT, r.large)
-        r.icon(image, "달", (14, 70), 16)
-        r.text(draw, (34, 71), game.day, INK, r.small)
-
-        # 여덟 명의 결말: 4명씩 두 줄
-        for number, person in enumerate(game.crew):
+        if ending is not None:
+            renderer.text(draw, (14, 30), ending.title, ACCENT, renderer.large)
+        else:
+            renderer.text(draw, (14, 30), "끝", ACCENT, renderer.large)
+        renderer.icon(image, "달", (14, 70), 16)
+        renderer.text(draw, (34, 71), game.day, INK, renderer.small)
+        for number, person in enumerate(game.crew):     # 캡슐과 같은 순서로 4명씩 두 줄
             x = 16 + (number % 4) * 54
             y = 104 + (number // 4) * 54
-            face = r.face(game, person.name, 40)
-            lost = person.dead or game.is_away(person)
-            if face:
-                if lost:
-                    face = Image.blend(Image.new("RGBA", face.size, (16, 25, 35, 0)), face, 0.4)
+            left_behind = not person.dead and game.is_away(person)   # 탐사 중이라 두고 떠났다
+            face = renderer.face(game, person.name, 40)
+            if face is not None:
+                if person.dead or left_behind:
+                    see_through = Image.new("RGBA", face.size, (16, 25, 35, 0))
+                    face = Image.blend(see_through, face, 0.4)       # 흐리게
                 image.paste(face, (x, y), face)
             if person.dead:
-                r.icon(image, "해골", (x + 24, y + 24), 18)
-            elif game.is_away(person):
-                r.icon(image, "배낭", (x + 24, y + 24), 18)
-        r.icon(image, "달", (212, 214), 20)                 # A = 타이틀로
+                renderer.icon(image, "해골", (x + 24, y + 24), 18)
+            elif left_behind:
+                renderer.icon(image, "배낭", (x + 24, y + 24), 18)
+        renderer.icon(image, "달", (212, 214), 20)     # A = 타이틀로

@@ -2,3 +2,7 @@ __pycache__/
 .venv/
 save.json
 save.tmp
+save2.json
+save3.json
+scene_play.json
+*.tmp

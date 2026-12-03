@@ -1,173 +1,273 @@
-"""방 화면: 방 7개를 둘러보는 화면과, 동면실에서 캡슐을 고르는 화면.
+"""방 화면 (동면실 캡슐 고르기 포함).
 
-방 그림은 화면보다 넓다(가로 약 427). 긴 그림 위에 물건·캡슐·선원·이름표를 다 그린 뒤,
-지금 보는 위치(look)만큼 240×240을 잘라 낸다.
+방 그림은 화면보다 넓다(가로 427). 그 위에 캡슐·선원을 그린 뒤 통째로 줄여서(약 0.56배)
+화면 가운데에 놓는다. 그래서 방 하나가 한눈에 다 보인다.
+이름표·아이콘·'!'·식량 상자·부품·배터리처럼 작은 것은 줄이면 안 보이므로, 줄인 다음 제 크기로 덧그린다.
+동면실은 캡슐 8개가 가운데 240칸에 다 들어가서 줄이지 않고 잘라 쓴다 (캡슐이 크게 보인다).
+
+화면 구성: 위 띠(자원) / 방 그림 / 아래 띠(방 점 7개). 캡슐을 고를 땐 아래 띠 대신 그 사람 정보.
 """
-
-from functools import lru_cache
 
 from PIL import Image, ImageDraw
 
 from crew import HP_LOW
-from game import ENGINE_GOAL, EVENTS, ROOMS
-from style import ACCENT, BG, EMPTY, INK, LINE, PANEL, SHADE, SIZE, WARN
+from game import ENGINE_GOAL, EVENTS, ROOMS, TERRAINS
+from style import ACCENT, BG, EMPTY, INK, LINE, SHADE, SIZE, WARN
 
-# 방마다 선원들이 모여 서는 자리(긴 그림에서 무리의 가운데 x). 가구와 겹치지 않고,
-# 왼쪽 화면(x 0~240)이나 오른쪽 화면(x 187~427) 한쪽에 다 들어오는 곳으로 골랐다.
-CREW_SPOT = {"함교": 305, "회의실": 330, "선실": 100, "동면실": 213,
-             "창고": 305, "수리실": 330, "에어록": 110}
-FLOOR = 203          # 방 그림에서 바닥선의 높이 (선원과 상자가 이 선 위에 선다)
+# 방마다 선원들이 모여 서는 자리 (방 그림에서 무리의 가운데 x). 가구와 안 겹치는 곳으로 골랐다.
+CREW_SPOT = {"함교": 305, "회의실": 330, "선실": 100, "동면실": 213, "창고": 305, "수리실": 270, "에어록": 110}
+FLOOR = 203            # 방 그림의 바닥선
+CREW_GAP = 34          # 선원 사이 간격 (방 그림 기준)
+CREW_SIZE = (30, 88)   # 전신 그림이 없을 때 쓰는 크기
+ROOM_TOP = 40          # 줄인 방 그림을 놓는 높이
+STRIP_WIDTH = 427      # 방 그림의 가로
+CROP_LEFT = 93         # 동면실: 줄이지 않고 이 x부터 240칸만 잘라 보여 준다
+LIGHTS = 12            # 엔진 진행 불빛 칸 수
 
 
 class RoomView:
     def __init__(self, renderer):
-        self.r = renderer
+        self.renderer = renderer
 
-    @lru_cache(maxsize=48)
-    def background(self, room, boxes, cells, parts, engine, clue):
-        """긴 방 그림 위에 물자를 그린다. 같은 상태면 다시 만들지 않는다 (lru_cache).
-
-        60 Seconds처럼 자원을 숫자 대신 방 안의 물건으로 보여 준다.
-        boxes=식량 상자 수, cells=배터리 칸 수, parts=부품 더미 수, engine=엔진 진행.
-        """
-        r = self.r
-        image = r.art[room].copy() if room in r.art else Image.new("RGB", (427, SIZE), PANEL)
-        draw = ImageDraw.Draw(image)
-        if room == "창고":
-            # 식량 상자: 바닥에 5개까지 쌓고, 넘치면 선반 위에 올린다.
-            for i in range(boxes):
-                if i < 5:
-                    r.stamp(image, "box", (14 + i * 28, FLOOR - 24))
-                else:
-                    r.stamp(image, "box", (110 + (i - 5) * 33, 52 - 24))
-            if clue:
-                r.stamp(image, "alert", (362, FLOOR - 14))   # 흔적이 있으면 화물 해치 옆 경고등
-        elif room == "수리실":
-            # 배터리: 8칸 중 몇 칸에 불이 들어왔는지로 전력을 보여 준다.
-            draw.rectangle((14, 62, 44, 152), fill="#1a2430", outline="#5d6c78", width=2)
-            for k in range(8):
-                y = 142 - k * 11
-                draw.rectangle((20, y, 38, y + 7), fill=ACCENT if k < cells else EMPTY)
-            # 부품: 바닥에 쌓인 더미. 3개씩 한 층.
-            for i in range(parts):
-                r.stamp(image, "parts", (52 + (i % 3) * 20, FLOOR - 12 - (i // 3) * 9))
-            # 엔진 패널 아래 12칸 불빛: 수리가 진행될수록 하나씩 켜진다.
-            for k in range(ENGINE_GOAL):
-                x = 319 + k * 7
-                draw.rectangle((x, 141, x + 5, 146), fill=WARN if k < engine else EMPTY)
-        return image
-
-    def draw(self, game, index, look=0, selected=None, message=""):
-        """방 화면 한 장. look은 방 안에서 보는 위치(0=왼쪽 끝, 1=오른쪽 끝, 0.5=가운데).
-        selected가 있으면 동면실에서 그 번호의 캡슐을 고르는 중이다."""
+    def draw(self, game, index, selected=None, message=""):
+        """방 화면 한 장. selected: 동면실에서 고르고 있는 캡슐 번호 (없으면 None)."""
+        renderer = self.renderer
         room = ROOMS[index]
-        boxes = min(10, (game.food + 1) // 2)        # 식량 2마다 상자 1개
-        cells = min(8, (game.power + 3) // 4)        # 전력 4마다 배터리 1칸
-        parts = min(9, game.parts)
-        # 캐시된 그림을 직접 고치면 다음에도 남으므로 반드시 copy()로 복사한다.
-        strip = self.background(room, boxes, cells, parts, game.engine, bool(game.clues(room))).copy()
-        if room == "동면실":
-            self._capsules(strip, game, selected)
-        self._crew(strip, game, room)
-
-        # 긴 그림에서 지금 보는 부분만 잘라 낸다.
-        left = round((strip.width - SIZE) * look)
-        image = strip.crop((left, 0, left + SIZE, SIZE))
-        if selected is not None:
-            self._capsule_info(image, game, selected)
+        # 원본 그림을 직접 고치면 다음에도 남으므로 반드시 copy()로 복사해서 그린다.
+        if renderer.art.get(room) is not None:
+            strip = renderer.art[room].copy()
         else:
-            self._bottom_band(image, game, index, look, message)
+            strip = Image.new("RGB", (STRIP_WIDTH, SIZE), BG)
+        if room == "동면실":
+            self._capsules(strip, game)
+        spots = self._crew(strip, game, room)
+
+        # 방 그림 → 화면. 동면실은 잘라 내고, 나머지는 화면 폭에 맞게 줄인다.
+        if room == "동면실":
+            image = strip.crop((CROP_LEFT, 0, CROP_LEFT + SIZE, SIZE))
+        else:
+            scale = SIZE / strip.width
+            small = strip.resize((SIZE, round(strip.height * scale)), Image.LANCZOS)
+            image = Image.new("RGB", (SIZE, SIZE), BG)
+            image.paste(small, (0, ROOM_TOP))
+
+        floor = self.to_screen(room, 0, FLOOR)[1]    # 화면에서 바닥선 높이 (상자·부품이 이 위에 놓인다)
+        if room == "창고":
+            boxes = (game.food + 1) // 2              # 식량 2마다 상자 1개 (10개까지)
+            if boxes > 10:
+                boxes = 10
+            for number in range(boxes):
+                row = number // 5
+                column = number % 5
+                renderer.stamp(image, "box", (6 + column * 28, floor - 24 - row * 24))
+        if room == "수리실":
+            self._workshop(image, game, floor)
+        draw = ImageDraw.Draw(image, "RGBA")
+        for person in game.people_in(room):
+            center, height = spots[person.name]
+            self._label(image, draw, person, self.to_screen(room, center, FLOOR - height))
+        self._alert(draw, game, room, spots)
+        self._top_band(image, draw, game)
+        if selected is None:
+            self._bottom_band(image, draw, game, index, message)
+        else:
+            self._capsule_info(image, draw, game, selected)
         return image
 
-    # ------------------------------------------------------------ 긴 그림에 그리는 것
-    def _capsules(self, strip, game, selected):
-        """캡슐 8개: 위 4개, 아래 4개. 깨어 있으면 열린 캡슐, 죽었으면 깨진 캡슐."""
-        r = self.r
+    @staticmethod
+    def to_screen(room, x, y):
+        """방 그림 좌표 → 화면 좌표. 줄인 방은 0.56배 + 위로 40칸, 동면실은 왼쪽 93칸만 빼면 된다."""
+        if room == "동면실":
+            return x - CROP_LEFT, y
+        scale = SIZE / STRIP_WIDTH
+        return round(x * scale), ROOM_TOP + round(y * scale)
+
+    def _capsules(self, strip, game):
+        """캡슐 8개 (위 4, 아래 4): 깨어 있으면 열린 캡슐, 죽었으면 깨진 캡슐, 아니면 닫힌 캡슐."""
         for number, person in enumerate(game.crew):
             x = 98 + (number % 4) * 58
             bottom = 95 + (number // 4) * 60
-            sprite = "capsule_broken" if person.dead else "capsule_open" if person.awake else "capsule_closed"
-            height = r.sprites[sprite].height if sprite in r.sprites else 0
-            r.stamp(strip, sprite, (x, bottom - height))
-            if number == selected:
-                ImageDraw.Draw(strip).rectangle((x - 4, bottom - 40, x + 59, bottom + 4), outline=ACCENT, width=2)
+            if person.dead:
+                key = "capsule_broken"
+            elif person.awake:
+                key = "capsule_open"
+            else:
+                key = "capsule_closed"
+            height = 0
+            if key in self.renderer.sprites:
+                height = self.renderer.sprites[key].height
+            self.renderer.stamp(strip, key, (x, bottom - height))
 
     def _crew(self, strip, game, room):
-        """이 방에 있는 선원을 세운다: 전신 그림 + 이름표 + 그 위에 이모티콘(호감도)과 하트(체력).
-        사건이 있으면 엮인 사람 머리 위에 큰 '!'."""
-        r = self.r
-        occupants = game.people_in(room)
-        width_sum = sum(r.crew_art[p.name].width if p.name in r.crew_art else 30 for p in occupants)
-        group = width_sum + 12 * max(0, len(occupants) - 1)
-        x = CREW_SPOT.get(room, strip.width // 2) - group // 2   # 방마다 정해 둔 자리에 모아 세운다
-        draw = ImageDraw.Draw(strip, "RGBA")
-        standing = {}                 # 이름 → 서 있는 가운데 x ('!' 위치에 쓴다)
-        for person in occupants:
-            art = r.crew_art.get(person.name)
-            width, height = (art.width, art.height) if art else (30, 88)
-            if art:
-                strip.paste(art, (x, FLOOR - height), art)     # 발이 바닥선에 닿게
-            label = r.small.getlength(person.name)
-            center = x + width // 2
-            standing[person.name] = center
-            top = FLOOR - height - 17
-            r.icon(strip, person.face, (center - 11, top - 12), 10)
-            r.icon(strip, "금간하트" if person.hp <= HP_LOW else "하트", (center + 1, top - 12), 10)
-            draw.rectangle((center - label / 2 - 3, top, center + label / 2 + 3, top + 14), fill=SHADE)
-            r.text(draw, (center - label / 2, top + 1), person.name, WARN if person.recovery else INK, r.small)
-            x += width + 12                                    # 다음 사람은 옆으로
-        event_id = game.event_in(room)
-        launch = room == "함교" and game.can_launch()      # 엔진을 다 고쳤다: 함교에 출발 '!'
-        if event_id or launch:
-            involved = [p for p in occupants if event_id and EVENTS[event_id].involves(p.name)]
-            tallest = max([r.crew_art[p.name].height if p.name in r.crew_art else 88 for p in involved] or [88])
-            xs = [standing[p.name] for p in involved] or [CREW_SPOT.get(room, strip.width // 2)]
-            center = sum(xs) // len(xs)
-            top = FLOOR - tallest - 56
-            draw.ellipse((center - 11, top, center + 11, top + 22), fill=WARN, outline=BG, width=2)
-            r.text(draw, (center - 3, top + 3), "!", BG, r.font)
+        """방에 정해 둔 자리를 가운데로 모여 선다. {이름: (가운데 x, 키)}를 돌려준다 (이름표·'!' 그릴 때 쓴다)."""
+        people = game.people_in(room)
+        sizes = []
+        for person in people:
+            art = self.renderer.crew_art.get(person.name)
+            if art is not None:
+                sizes.append(art.size)
+            else:
+                sizes.append(CREW_SIZE)
+        width = CREW_GAP * (len(people) - 1)          # 무리 전체의 폭
+        if width < 0:
+            width = 0
+        for w, h in sizes:
+            width = width + w
+        x = CREW_SPOT[room] - width // 2
+        if x > strip.width - 8 - width:               # 무리가 방 밖으로 안 나가게
+            x = strip.width - 8 - width
+        if x < 8:
+            x = 8
+        spots = {}
+        for number, person in enumerate(people):
+            w, h = sizes[number]
+            art = self.renderer.crew_art.get(person.name)
+            if art is not None:
+                strip.paste(art, (x, FLOOR - h), art)
+            spots[person.name] = (x + w // 2, h)
+            x = x + w + CREW_GAP
+        return spots
 
-    # ------------------------------------------------------------ 잘라 낸 화면 위에 그리는 것
-    def _capsule_info(self, image, game, selected):
-        """캡슐을 고르는 중: 아래 띠에 얼굴, 체력·호감도, A로 할 일(배터리 −4 깨우기 / 달 재우기 / 해골)."""
-        r = self.r
-        person = game.crew[selected]
-        draw = ImageDraw.Draw(image, "RGBA")
-        draw.rectangle((0, 192, 239, 239), fill=(10, 16, 24, 220))
-        face = r.face(game, person.name, 40)
-        if face:
-            if not person.awake:                    # 잠든 사람·죽은 사람은 흐린 얼굴
-                face = Image.blend(Image.new("RGBA", face.size, (16, 25, 35, 0)), face, 0.45)
-            image.paste(face, (6, 196), face)
-        if person.dead:
-            r.icon(image, "해골", (56, 206), 24)
-            return
-        r.stats_bar(image, person, 50, 200)
-        if person.awake:
-            r.icon(image, "달", (196, 204), 24)
+    def _workshop(self, image, game, floor):
+        """수리실: 배터리 칸(전력), 부품 더미, 엔진 아래 불빛(수리 진행)."""
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((4, 52, 30, 144), fill="#1a2430", outline="#5d6c78", width=2)
+        cells = (game.power + 3) // 4                 # 전력 4마다 배터리 1칸
+        for cell in range(8):
+            if cell < cells:
+                color = ACCENT
+            else:
+                color = EMPTY
+            draw.rectangle((9, 132 - cell * 11, 25, 139 - cell * 11), fill=color)
+        parts = game.parts
+        if parts > 9:
+            parts = 9
+        for number in range(parts):
+            row = number // 3
+            column = number % 3
+            self.renderer.stamp(image, "parts", (36 + column * 24, floor - 12 - row * 9))
+        lit = game.engine * LIGHTS // ENGINE_GOAL     # 엔진 목표를 12칸에 나눠 고친 만큼 노랗게
+        for cell in range(LIGHTS):
+            row = cell // (LIGHTS // 2)
+            column = cell % (LIGHTS // 2)
+            x = 181 + column * 8
+            y = 136 + row * 8
+            if cell < lit:
+                color = WARN
+            else:
+                color = EMPTY
+            draw.rectangle((x, y, x + 5, y + 5), fill=color)
+
+    def _label(self, image, draw, person, head):
+        """머리 위: 얼굴(호감도)·하트(체력) 아이콘과 이름표. 후유증 중이면 이름이 노랗다."""
+        renderer = self.renderer
+        x = head[0]
+        y = head[1] - 16
+        width = renderer.small.getlength(person.name)
+        renderer.icon(image, person.face, (x - 11, y - 12), 10)
+        if person.hp <= HP_LOW:
+            renderer.icon(image, "금간하트", (x + 1, y - 12), 10)
         else:
-            r.icon(image, "배터리", (190, 204), 20)
-            r.text(draw, (212, 208), "-4", WARN, r.small)
+            renderer.icon(image, "하트", (x + 1, y - 12), 10)
+        draw.rectangle((x - width / 2 - 3, y, x + width / 2 + 3, y + 14), fill=SHADE)
+        if person.recovery > 0:
+            renderer.text(draw, (x - width / 2, y + 1), person.name, WARN, renderer.small)
+        else:
+            renderer.text(draw, (x - width / 2, y + 1), person.name, INK, renderer.small)
 
-    def _bottom_band(self, image, game, index, look, message):
-        """아래 띠: 방 점 7개(사건 남은 방은 노랑) + 사건을 다 풀었으면 달 + 보는 위치 막대."""
-        r = self.r
-        draw = ImageDraw.Draw(image, "RGBA")
+    def _alert(self, draw, game, room, spots):
+        """사건이 있거나 출발할 수 있으면 노란 '!'. 사건에 엮인 사람들 머리 위에."""
+        event_id = game.event_in(room)
+        can_launch_here = room == "함교" and game.can_launch()
+        if event_id is None and not can_launch_here:
+            return
+        centers = []
+        tallest = 0
+        for name in spots:
+            if event_id is not None and EVENTS[event_id].involves(name):
+                centers.append(spots[name][0])
+                if spots[name][1] > tallest:
+                    tallest = spots[name][1]
+        if len(centers) > 0:
+            center = sum(centers) // len(centers)      # 엮인 사람들의 가운데
+        else:
+            center = CREW_SPOT[room]
+            tallest = CREW_SIZE[1]
+        x, head = self.to_screen(room, center, FLOOR - tallest)    # (화면 x, 화면 y) 두 값을 나눠 받는다
+        top = head - 54
+        if top < 2:
+            top = 2
+        draw.ellipse((x - 11, top, x + 11, top + 22), fill=WARN, outline=BG, width=2)
+        self.renderer.text(draw, (x - 3, top + 3), "!", BG)
+
+    def _top_band(self, image, draw, game):
+        """위 띠: 식량·전력·부품, 엔진 불빛, 탐사 중이면 배낭 + 지형 + 남은 날."""
+        renderer = self.renderer
+        draw.rectangle((0, 0, 239, 23), fill=SHADE)
+        x = 4
+        for icon, amount in [("통조림", game.food), ("배터리", game.power), ("부품", game.parts)]:
+            renderer.icon(image, icon, (x, 4), 16)
+            renderer.text(draw, (x + 18, 5), amount, INK, renderer.small)
+            x = x + 28 + round(renderer.small.getlength(str(amount)))
+        renderer.icon(image, "엔진", (x, 4), 16)
+        lit = game.engine * LIGHTS // ENGINE_GOAL
+        for cell in range(LIGHTS):
+            if cell < lit:
+                color = WARN
+            else:
+                color = EMPTY
+            draw.rectangle((x + 19 + cell * 4, 8, x + 21 + cell * 4, 15), fill=color)
+        if game.trip is not None:
+            days = str(game.trip.days_left)
+            right = 235 - round(renderer.small.getlength(days))
+            renderer.text(draw, (right, 5), days, INK, renderer.small)
+            renderer.icon(image, TERRAINS[game.trip.land].icon, (right - 18, 4), 16)
+            renderer.icon(image, "배낭", (right - 36, 4), 16)
+
+    def _bottom_band(self, image, draw, game, index, message):
+        """아래 띠: 방 점 7개(사건이 남은 방은 노랑). 다 풀었으면 달, B를 눌렀는데 남았으면 '!'."""
         draw.rectangle((0, 222, 239, 239), fill=SHADE)
-        if not game.open_events():
-            r.icon(image, "달", (216, 223), 16)
-        elif message:
-            # 사건이 남았는데 B를 눌렀다: 노란 '!'를 띄워 노란 점(사건 방)을 보게 한다.
+        if len(game.open_events()) == 0:
+            self.renderer.icon(image, "달", (216, 223), 16)
+        elif message != "":
             draw.ellipse((6, 223, 21, 238), fill=WARN)
-            r.text(draw, (11, 223), "!", BG, r.small)
+            self.renderer.text(draw, (11, 223), "!", BG, self.renderer.small)
         for number, name in enumerate(ROOMS):
             x = 78 + number * 12
-            waiting = game.event_in(name) or (name == "함교" and game.can_launch())
-            color = WARN if waiting else (INK if number == index else LINE)
-            if number == index:
-                draw.ellipse((x, 228, x + 7, 235), fill=color)
+            waiting = game.event_in(name) is not None or (name == "함교" and game.can_launch())
+            if waiting:
+                color = WARN
+            elif number == index:
+                color = INK
             else:
-                draw.ellipse((x + 1, 229, x + 6, 234), outline=color, width=1)
-        draw.rectangle((100, 217, 140, 218), fill=(255, 255, 255, 50))
-        x = 100 + round(look * 24)
-        draw.rectangle((x, 217, x + 16, 218), fill=(232, 239, 236, 200))
+                color = LINE
+            if number == index:
+                draw.ellipse((x, 228, x + 7, 235), fill=color)      # 지금 방: 꽉 찬 점
+            else:
+                draw.ellipse((x + 1, 229, x + 6, 234), outline=color)
+
+    def _capsule_info(self, image, draw, game, selected):
+        """고르는 캡슐에 테두리, 아래 띠에 얼굴·체력·호감도와 A로 할 일 (깨우기 −4 / 재우기)."""
+        renderer = self.renderer
+        person = game.crew[selected]
+        x = 98 + (selected % 4) * 58
+        bottom = 95 + (selected // 4) * 60
+        left, top = self.to_screen("동면실", x - 4, bottom - 40)
+        right, low = self.to_screen("동면실", x + 59, bottom + 4)
+        draw.rectangle((left, top, right, low), outline=ACCENT, width=2)
+        draw.rectangle((0, 192, 239, 239), fill=(10, 16, 24, 220))
+        face = renderer.face(game, person.name, 40)
+        if face is not None:
+            if not person.awake:                     # 잠든 사람·죽은 사람은 흐린 얼굴
+                see_through = Image.new("RGBA", face.size, (16, 25, 35, 0))
+                face = Image.blend(see_through, face, 0.45)
+            image.paste(face, (6, 196), face)
+        if person.dead:
+            renderer.icon(image, "해골", (56, 206), 24)
+            return
+        renderer.stats_bar(image, person, 50, 200)
+        if person.awake:
+            renderer.icon(image, "달", (196, 204), 24)
+        else:
+            renderer.icon(image, "배터리", (190, 204), 20)
+            renderer.text(draw, (212, 208), "-4", WARN, renderer.small)

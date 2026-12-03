@@ -1,63 +1,76 @@
-"""다가오는 위험 하나를 나타내는 클래스.
+"""다가오는 위험 하나 (예: 정체불명의 생물).
 
-위험은 날짜에 따라 방에 흔적을 남기다가, 정해진 날 밤에 덮친다.
-흔적은 그 일을 아는 사람(읽는 사람)이 배에 있어야 뜻을 알 수 있다.
-덮칠 때의 결과는 위에서부터 차례로 조건을 보고, 처음 맞는 하나가 일어난다.
+날짜에 따라 방에 흔적(clues)을 남기다가, 정해진 날(strike) 밤에 덮친다.
+흔적은 그 일을 아는 사람(readers: 잭, 소피아)이 배에 있어야 뜻을 알 수 있다.
+덮칠 때의 결과(outcomes)는 위에서부터 조건을 보고, 처음 맞는 하나가 일어난다.
 
-story.json의 "threats" 한 칸 예:
-    {
-      "id": "creature",
-      "clues": [{"day": 2, "room": "창고", "text": "선반 아래 상자가 뜯겨 있다."}],
-      "readers": {"잭": {"ready": "놈이 작진 않아…", "recovering": "눈이 아직 덜 돌아왔어…"}},
-      "strike": 5,
-      "outcomes": [
-        {"if": ["해치_용접"], "lines": [...], "remember": ["침입_막음"]},
-        {"ready": "잭", "lines": [...]},
-        {"on_ship": "잭", "effects": {"food": -1}, "lines": [...]},
-        {"effects": {"food": -4}, "lines": [...]}            ← 조건이 없으면 '그 밖의 경우'
-      ]
-    }
+    {"if": ["해치_용접"], ...}   3일 차에 해치를 용접해 뒀으면
+    {"if": ["경계_강화"], ...}   잭에게 경계 지시가 걸려 있으면
+    {"ready": "잭", ...}         잭이 배에 있고 후유증도 없으면
+    {"on_ship": "잭", ...}       잭이 배에 있기만 하면
+    {...}                        (조건 없음) 그 밖의 경우
 """
 
 
 class Threat:
-    """다가오는 위험 하나. story.json의 위험 한 칸(사전)으로 만든다."""
-
     def __init__(self, data):
         self.id = data["id"]
-        self.clues = data.get("clues", [])        # [{"day", "room", "text"}, ...]
-        self.readers = data.get("readers", {})    # 흔적을 읽는 사람 → {"ready": 대사, "recovering": 대사}
-        self.strike = data["strike"]              # 이 날 밤에 덮친다
-        self.outcomes = data["outcomes"]          # 덮칠 때의 결과들 (위에서부터 차례로 조건 확인)
-
-    @property
-    def done_fact(self):
-        """이 위험이 지나갔다는 기억의 이름."""
-        return f"{self.id}_끝"
+        self.clues = data.get("clues", [])      # [{"day", "room", "text"}]
+        self.readers = data.get("readers", {})  # 흔적을 읽는 사람 → {"ready": 말, "recovering": 말}
+        self.strike = data["strike"]            # 이 날 밤에 덮친다
+        self.outcomes = data["outcomes"]
+        self.omens = data.get("omens", [])      # [{"day", "text"}]: 아침 일지의 전조
 
     def active(self, game):
-        """아직 지나가지 않은 위험인가."""
-        return not game.memory.knows(self.done_fact)
+        """아직 지나가지 않았나. 덮치고 나면 "{id}_끝"을 기억해서 흔적도 사라진다."""
+        return not game.memory.knows(self.id + "_끝")
 
     def clues_in(self, game, room):
-        """오늘 그 방에 보이는 흔적 글들. 날짜가 될수록 늘어난다."""
+        """오늘 그 방에 보이는 흔적들. 날짜가 지날수록 늘어난다."""
+        texts = []
         if not self.active(game):
-            return []
-        return [clue["text"] for clue in self.clues if clue["room"] == room and game.day >= clue["day"]]
+            return texts
+        for clue in self.clues:
+            if clue["room"] == room and game.day >= clue["day"]:
+                texts.append(clue["text"])
+        return texts
 
     def readings(self, game):
-        """배에 있는 '읽는 사람'의 해석 대사. 후유증이 남았으면 덜 또렷하게 읽는다."""
+        """배에 있는 '읽는 사람'의 해석. 후유증 중이면 흐릿하게 읽는다."""
         lines = []
-        for name, words in self.readers.items():
+        for name in self.readers:
             if game.on_ship(name):
-                lines.append([name, words["ready"] if game.find(name).ready else words["recovering"]])
+                words = self.readers[name]
+                if game.find(name).ready:
+                    lines.append([name, words["ready"]])
+                else:
+                    lines.append([name, words["recovering"]])
         return lines
 
+    def omen_for(self, game):
+        """오늘 아침 일지에 쓸 전조 (없으면 "")."""
+        if not self.active(game):
+            return ""
+        for omen in self.omens:
+            if omen["day"] == game.day:
+                return omen["text"]
+        return ""
+
     def outcome(self, game):
-        """오늘 밤 덮칠 때 일어날 결과. 위에서부터 조건을 보고 처음 맞는 것."""
+        """오늘 밤의 결과: 위에서부터 보고 조건이 다 맞는 첫 번째."""
         for outcome in self.outcomes:
-            if (game.memory.allows(outcome)
-                    and ("ready" not in outcome or (game.on_ship(outcome["ready"]) and game.find(outcome["ready"]).ready))
-                    and ("on_ship" not in outcome or game.on_ship(outcome["on_ship"]))):
+            if self._fits(game, outcome):
                 return outcome
         return {}
+
+    def _fits(self, game, outcome):
+        if not game.memory.allows(outcome):
+            return False
+        if "ready" in outcome:
+            name = outcome["ready"]
+            if not game.on_ship(name) or not game.find(name).ready:
+                return False
+        if "on_ship" in outcome:
+            if not game.on_ship(outcome["on_ship"]):
+                return False
+        return True

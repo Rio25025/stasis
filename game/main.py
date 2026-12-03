@@ -1,11 +1,10 @@
-"""프로그램의 시작점.
+"""프로그램의 시작점 (식당의 주인).
 
-실행 예시:
-    python main.py                      # Windows PC 미리보기
-    python main.py --bonnet             # Raspberry Pi LCD
-    python main.py --bonnet --hardware-test  # LCD/GPIO 검사
+    python main.py             # PC 창 (방향키, Enter = A, Esc = B)
+    python main.py --bonnet    # 라즈베리파이 LCD
+    python main.py --new       # 타이틀을 건너뛰고 새 게임
 
-이 파일은 게임 규칙을 직접 계산하지 않는다. 입력을 받고 Controller에 전달한다.
+이 파일은 규칙을 계산하지 않는다. 입력을 받아 Controller에 넘기고, Renderer가 그린 그림을 보여 준다.
 """
 
 import argparse
@@ -16,100 +15,83 @@ from controller import Controller
 from inputs import Buttons
 from screen import Renderer
 
-
-# 저장 파일은 코드와 같은 폴더에 둔다.
-# Path(__file__).parent는 이 파일이 들어 있는 폴더 경로이다.
+# 어느 폴더에서 실행해도 같은 저장 파일을 쓰도록 main.py가 있는 폴더를 기준으로 한다.
 SAVE_PATH = Path(__file__).resolve().parent / "save.json"
+# PC 키 이름 → 게임 버튼 이름
+KEYS = {
+    "Up": "up", "Down": "down", "Left": "left", "Right": "right",
+    "Return": "confirm", "space": "confirm", "Escape": "cancel", "BackSpace": "cancel",
+}
 
 
 def run_desktop(app, renderer):
-    """PC용 tkinter 화면. 라즈베리파이 LCD 실행 시 이 함수는 호출하지 않는다."""
+    """PC용 창. 240×240 그림을 두 배로 키워 보여 주고, 16ms마다 키보드를 읽는다."""
     import tkinter as tk
     from PIL import ImageTk
 
     root = tk.Tk()
     root.title("STASIS / 30 · 방향키 / Enter / Esc")
-    root.resizable(False, False)
-    canvas = tk.Label(root, borderwidth=0)
-    canvas.pack()
-    # set은 현재 눌린 키를 중복 없이 저장한다.
-    pressed = set()
+    label = tk.Label(root, borderwidth=0)
+    label.pack()
+    pressed = []             # 지금 눌려 있는 키들
     buttons = Buttons()
-    keys = {"Up": "up", "Down": "down", "Left": "left", "Right": "right",
-            "Return": "confirm", "space": "confirm", "Escape": "cancel", "BackSpace": "cancel"}
-    photo = None
-    animation = []
 
-    def present(frame):
-        """Renderer가 만든 240px 이미지를 PC에서는 두 배 확대해서 표시한다."""
-        nonlocal photo
-        # LCD 원본은 240×240이고 PC에서는 읽기 쉽게 두 배로 보여 준다.
-        photo = ImageTk.PhotoImage(frame.resize((480, 480), resample=0))
-        canvas.configure(image=photo)
+    def show():
+        # 픽셀 모양 그대로(0 = NEAREST) 두 배로 키운다. label.photo에 보관해야 Tk에서 그림이 사라지지 않는다.
+        image = renderer.draw(app).resize((480, 480), 0)
+        label.photo = ImageTk.PhotoImage(image)
+        label.configure(image=label.photo)
 
-    def key_event(event, down):
-        """키를 누르면 pressed에 추가, 떼면 제거한다."""
-        if event.keysym in keys:
-            if down:
-                pressed.add(event.keysym)
-            else:
-                pressed.discard(event.keysym)
-        return "break"
+    def key_down(event):
+        if event.keysym in KEYS and event.keysym not in pressed:
+            pressed.append(event.keysym)
+
+    def key_up(event):
+        if event.keysym in pressed:
+            pressed.remove(event.keysym)
+
+    def focus_out(event):
+        pressed.clear()      # 창 밖에서 키를 떼면 못 들으니 지운다
 
     def tick():
-        """16ms마다 실행되는 PC 게임 루프: 입력 → 처리 → 다시 그리기."""
-        nonlocal animation
-        # Buttons는 키 떨림을 제거하고 오래 누른 방향키를 반복 처리한다.
-        actions = buttons.update({keys[key] for key in pressed}, monotonic())
-        if animation:
-            present(animation.pop(0))
-        else:
-            for action in actions:
-                old_room, old_look = app.room_index, app.look
-                previous = renderer.draw(app) if app.screen == "room" else None
-                # 실제 게임 상태를 바꾸는 함수는 Controller.handle() 하나다.
-                app.handle(action)
-                # 방 안을 둘러보거나 옆 방으로 넘어가면 6장의 중간 그림으로 부드럽게 움직인다.
-                if previous is not None:
-                    animation = renderer.moving_frames(app, old_room, old_look, previous, 6)
-                    if animation:
-                        break
-                present(renderer.draw(app))
+        """16ms마다: 눌린 키 → 확정된 입력 → Controller → 바뀌었으면 다시 그리기."""
+        names = []
+        for key in pressed:
+            names.append(KEYS[key])
+        actions = buttons.update(names, monotonic())
+        for action in actions:
+            app.handle(action)
+        if len(actions) > 0:
+            show()
         root.after(16, tick)
 
-    root.bind("<KeyPress>", lambda event: key_event(event, True))
-    root.bind("<KeyRelease>", lambda event: key_event(event, False))
-    root.bind("<FocusOut>", lambda event: pressed.clear())
-    present(renderer.draw(app))
+    root.bind("<KeyPress>", key_down)
+    root.bind("<KeyRelease>", key_up)
+    root.bind("<FocusOut>", focus_out)
+    show()
     root.after(16, tick)
     root.mainloop()
 
 
 def main():
-    # argparse는 실행할 때 붙인 --bonnet, --new 같은 옵션을 읽는다.
-    parser = argparse.ArgumentParser(description="STASIS / 30 1주차 구현")
-    parser.add_argument("--bonnet", action="store_true", help="Adafruit 1.3 TFT Bonnet으로 실행")
-    parser.add_argument("--hardware-test", action="store_true", help="LCD와 GPIO 입력만 시험")
+    parser = argparse.ArgumentParser(description="STASIS / 30")
+    parser.add_argument("--bonnet", action="store_true", help="Adafruit 1.3인치 TFT Bonnet으로 실행")
     parser.add_argument("--new", action="store_true", help="새 게임으로 바로 시작")
-    args = parser.parse_args()
-    # Renderer=그리기, Controller=진행, Game=규칙. 세 역할을 분리했다.
-    renderer = Renderer()
-    app = Controller(renderer.paginate, SAVE_PATH)
-    if args.new:
+    options = parser.parse_args()
+    renderer = Renderer()                               # 그리기
+    app = Controller(renderer.paginate, SAVE_PATH)      # 진행 (안에 Game = 규칙이 있다)
+    if options.new:
         app.start()
-    if args.bonnet or args.hardware_test:
-        # GPIO 라이브러리는 라즈베리파이 실행할 때만 불러온다.
-        from bonnet import run_bonnet
-        run_bonnet(app, renderer, args.hardware_test)
+    if options.bonnet:
+        from bonnet import run_bonnet          # GPIO 라이브러리는 파이에서만 불러온다
+        run_bonnet(app, renderer)
     else:
         run_desktop(app, renderer)
 
 
-# 이 파일을 직접 실행했을 때만 main()을 시작한다 (다른 파일에서 import할 땐 실행 안 함).
+# 이 파일을 직접 실행했을 때만 main()을 부른다 (다른 파일이 import할 땐 실행하지 않는다).
 if __name__ == "__main__":
     try:
         main()
-    except KeyboardInterrupt:
+    except KeyboardInterrupt:        # Ctrl+C로 끄면 조용히 끝낸다
         pass
-    except (ImportError, FileNotFoundError) as error:
-        raise SystemExit(f"실행 준비가 필요합니다. {error}\nREADME.md의 설치 방법을 확인하세요.")
