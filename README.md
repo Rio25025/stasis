@@ -16,4 +16,4 @@ python main.py              # PC
 python main.py --bonnet     # 라즈베리 파이 LCD
 ```
 
-시연 영상: (업로드 후 추가)
+시연 영상: https://youtu.be/sZG-FiUt6YA
