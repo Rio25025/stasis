@@ -3,111 +3,90 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from controller import Controller
-from diary import DIARY, Diary, attach, fill, join_names
-from game import EVENTS, ROOMS, THREATS, Game
+from controller import MOON, Controller
+from diary import DIARY, fill
+from game import DEADLINE, EVENTS, Game
 from screen import Renderer
-from views.diary_view import MAX_LINES
+from views.journal_view import MAX_LINES
 
 RENDERER = Renderer()
 
 
-def new_app(folder):
-    return Controller(RENDERER.paginate, Path(folder) / "save.json")
-
-
 class FlowTests(unittest.TestCase):
-    def test_one_full_day_by_buttons(self):
+    def test_first_two_days_by_buttons(self):
         with TemporaryDirectory() as folder:
-            app = new_app(folder)
+            app = Controller(RENDERER.paginate, Path(folder) / "save.json")
+            RENDERER.draw(app)
             app.handle("confirm")                       # 새로 시작 → 프롤로그
-            while app.screen == "dialogue":
-                app.handle("confirm")
-            self.assertEqual((app.screen, ROOMS[app.room_index]), ("room", "동면실"))
-            app.handle("confirm")                       # 캡슐
-            app.cursor = 2
-            app.handle("confirm")                       # 도윤 깨우기
-            self.assertTrue(app.game.find("도윤").awake)
-            app.handle("confirm")
-            app.handle("cancel")
-            app.handle("right")
-            app.handle("right")                         # 수리실
-            app.handle("confirm")                       # 도윤에게 지시 메뉴
-            self.assertEqual(app.screen, "orders")
-            RENDERER.draw(app)
-            app.handle("confirm")                       # 밤새 수리해
-            self.assertEqual(app.game.find("도윤").order, "doyun_overtime")
-            while app.screen == "dialogue":
-                app.handle("confirm")
-            app.handle("cancel")                        # 하루 마칠까?
-            app.handle("confirm")                       # 저녁
-            self.assertEqual(app.screen, "evening")
-            RENDERER.draw(app)
-            app.handle("confirm")                       # 달 = 밤으로
-            while app.screen == "dialogue":
-                app.handle("confirm")
-            self.assertEqual(app.screen, "report")
-            self.assertTrue(Path(folder, "save.json").exists())
-            RENDERER.draw(app)
-            app.handle("confirm")                       # 아침 일지
-            self.assertEqual(app.screen, "diary")
-            while app.screen == "diary":
+            self.assertEqual(app.screen, "journal")
+            while app.screen == "journal":
                 RENDERER.draw(app)
                 app.handle("confirm")
-            self.assertEqual((app.screen, app.game.day), ("room", 2))
-
-    def test_every_room_and_screen_draws(self):
-        with TemporaryDirectory() as folder:
-            app = new_app(folder)
-            for person in app.game.crew:
-                person.awake = True
-            app.game.today = ["last_part"]
-            for screen in ("title", "room", "pods", "confirm", "launch", "evening", "report", "end"):
-                app.screen, app.cursor = screen, ([0, 0] if screen == "evening" else 0)
-                for number in range(len(ROOMS)):
-                    app.room_index = number
-                    self.assertEqual(RENDERER.draw(app).size, (240, 240))
-            app.event_id, app.screen = "last_part", "choice"
+            self.assertEqual(app.screen, "ration")
+            self.assertEqual(app.cursor, MOON)
             RENDERER.draw(app)
+            app.cursor = 0
+            app.handle("confirm")                       # 카이 굶기기
+            self.assertNotIn("카이", app.fed)
+            app.cursor = MOON
+            app.handle("confirm")                       # 밤으로 → 2일 차 아침
+            self.assertTrue(Path(folder, "save.json").exists())
+            self.assertEqual(app.screen, "journal")
+            self.assertEqual(app.game.day, 2)
+            kinds = []
+            for page in app.pages:
+                kinds.append(page["kind"])
+            self.assertIn("choice", kinds)              # 2일 차: 신호 사건
+            while app.pages[app.page_index]["kind"] != "choice":
+                app.handle("confirm")
+            RENDERER.draw(app)
+            app.handle("right")                         # 선택지는 고르기 전에 못 넘긴다
+            self.assertEqual(app.pages[app.page_index]["kind"], "choice")
+            app.handle("confirm")                       # 첫 번째: 응답한다
+            self.assertTrue(app.game.memory.knows("신호_응답"))
+            while app.screen == "journal":
+                RENDERER.draw(app)
+                app.handle("confirm")
+            self.assertEqual(app.screen, "ration")
 
-    def test_cannot_end_day_with_open_event(self):
+    def test_ending_screens_draw(self):
         with TemporaryDirectory() as folder:
-            app = new_app(folder)
-            app.game.wake(1)
-            app.game.today, app.screen = ["signal"], "room"
-            app.handle("cancel")
-            self.assertEqual((app.screen, app.message), ("room", "!"))
+            app = Controller(RENDERER.paginate, Path(folder) / "save.json")
+            app.game.day = DEADLINE
+            app.game.find("잭").dead = True
+            app.screen = "ration"
+            app.fed = ["카이"]
+            RENDERER.draw(app)
+            app.cursor = MOON
+            app.handle("confirm")
+            while app.screen == "journal":
+                RENDERER.draw(app)
+                app.handle("confirm")
+            self.assertEqual(app.screen, "end")
+            self.assertEqual(RENDERER.draw(app).size, (240, 240))
 
     def test_scenes_load(self):
         scene_dir = Path(__file__).resolve().parent.parent / "scenes"
-        for path in sorted(scene_dir.glob("*.json")):
-            with self.subTest(scene=path.name):
-                Game.load(path)
+        files = sorted(scene_dir.glob("*.json"))
+        self.assertGreater(len(files), 0)
+        for path in files:
+            Game.load(path)
 
     def test_no_art_is_missing(self):
         self.assertEqual(RENDERER.missing_art, [])
 
+    def test_every_choice_fits_one_line(self):
+        width = 226 - 28                                # 선택지 줄의 폭 (journal_view.py)
+        for event_id in EVENTS:
+            for choice in EVENTS[event_id].options:
+                text = "> " + choice["text"]
+                self.assertLessEqual(RENDERER.font.getlength(text), width, text)
 
-class DiaryTests(unittest.TestCase):
-    def test_particles(self):
-        self.assertEqual((attach("도윤", "이"), attach("레아", "이"), attach("잭", "을")), ("도윤이", "레아가", "잭을"))
-        self.assertEqual(join_names(["레아", "미라", "카이"]), "레아, 미라와 카이")
-        self.assertEqual(fill("{이름이} {지형}에서 {남은날}일", ["카이"], "동굴", 5), "카이가 동굴에서 5일")
-
-    def test_every_text_fits_one_page(self):
-        texts = [t for variants in DIARY["pages"].values() for t in variants]
-        texts += [e.omen for e in EVENTS.values()] + [o["text"] for t in THREATS.values() for o in t.omens]
-        for text in texts:
-            self.assertLessEqual(len(RENDERER.wrap(fill(text, ["소피아"], "산악", 10), 196)), MAX_LINES, text)
-
-    def test_pages_in_order_with_omen_last(self):
-        game = Game()
-        game.day, game.today = 9, ["signal"]
-        pages = Diary(game).write([["trip_hurt", "잭", "동굴"], ["death", "카이", ""]])
-        self.assertEqual([p["icon"] for p in pages], ["해골", "금간하트", "!"])
-        self.assertEqual(Diary(game).write([])[-1]["icon"], "!")
-        game.today = []
-        self.assertIn(Diary(game).write([])[0]["text"], DIARY["pages"]["quiet"])
+    def test_every_diary_text_fits_one_page(self):
+        for kind in DIARY["pages"]:
+            for text in DIARY["pages"][kind]:
+                lines = RENDERER.wrap(fill(text, ["소피아"], 10), 196)
+                self.assertLessEqual(len(lines), MAX_LINES, text)
 
 
 if __name__ == "__main__":

@@ -21,9 +21,9 @@ ASSET_DIR = Path(__file__).resolve().parent / "assets"
 
 
 def find_font():
-    """한글 글꼴을 찾는다: 직접 지정한 것(STASIS_FONT) → 게임 폴더 → Windows → 라즈베리파이(나눔) → Mac."""
+    """한글 글꼴을 찾는다: 직접 지정한 것(DORMANT_FONT) → 게임 폴더 → Windows → 라즈베리파이(나눔) → Mac."""
     paths = [
-        os.environ.get("STASIS_FONT", ""),
+        os.environ.get("DORMANT_FONT", ""),
         str(ASSET_DIR / "font.ttf"),
         "C:/Windows/Fonts/malgun.ttf",
         "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",

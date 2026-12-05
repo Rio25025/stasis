@@ -4,40 +4,32 @@
 SPI = 파이와 LCD 사이의 직렬 통신. 이 파일은 파이에서만 쓰므로 GPIO 라이브러리를 함수 안에서 불러온다.
 """
 
-from time import monotonic, sleep
+from time import monotonic, perf_counter, sleep
 
 from inputs import Buttons
 
 
-def run_bonnet(app, renderer):
-    import board
-    from adafruit_rgb_display.st7789 import ST7789
-    from digitalio import DigitalInOut
+def run_bonnet(app, renderer, measure=False):
+    """measure=True면 그림 한 장을 그리는 시간과 LCD로 보내는 시간을 재서 20장마다 터미널에 찍는다."""
+    from Joystick import Joystick
 
-    # LCD 제어용 핀: CS(칩 선택), DC(명령/데이터), RESET
-    cs = DigitalInOut(board.CE0)
-    dc = DigitalInOut(board.D25)
-    reset = DigitalInOut(board.D24)
-    display = ST7789(board.SPI(), cs=cs, dc=dc, rst=reset, width=240, height=240,
-                     y_offset=80, rotation=180, baudrate=24_000_000)   # 화면이 뒤집혀 보이면 rotation을 바꾼다
-    backlight = DigitalInOut(board.D26)
-    backlight.switch_to_output(value=True)                  # 백라이트를 켜야 화면이 보인다
-
-    # 버튼 이름 → GPIO 핀 (BCM 번호)
+    # 조교의 Joystick이 LCD와 GPIO를 연다. 여기서는 그 버튼에 게임에서 쓰는 이름을 붙인다.
+    joystick = Joystick()
+    display = joystick.disp
     switches = {
-        "up": DigitalInOut(board.D17),
-        "down": DigitalInOut(board.D22),
-        "left": DigitalInOut(board.D27),
-        "right": DigitalInOut(board.D23),
-        "confirm": DigitalInOut(board.D5),    # A
-        "cancel": DigitalInOut(board.D6),     # B
-        "center": DigitalInOut(board.D4),     # 스틱 가운데 (A로 쓴다)
+        "up": joystick.button_U,
+        "down": joystick.button_D,
+        "left": joystick.button_L,
+        "right": joystick.button_R,
+        "confirm": joystick.button_A,
+        "cancel": joystick.button_B,
+        "center": joystick.button_C,
     }
-    for key in switches:
-        switches[key].switch_to_input()
 
     buttons = Buttons()
     shown = None             # 마지막으로 보낸 그림 (같은 그림을 또 보내지 않으려고)
+    draw_times = []          # 측정: 그리기 시간 (초)
+    send_times = []          # 측정: SPI 전송 시간 (초)
     try:
         while True:
             pressed = read_pressed(switches)
@@ -45,13 +37,29 @@ def run_bonnet(app, renderer):
             for action in actions:
                 app.handle(action)
             if len(actions) > 0 or shown is None:
+                start = perf_counter()
                 frame = renderer.draw(app)
+                drawn = perf_counter()
                 if frame.tobytes() != shown:        # 같은 그림은 다시 보내지 않는다 (통신량 절약)
                     display.image(frame)
                     shown = frame.tobytes()
+                    draw_times.append(drawn - start)
+                    send_times.append(perf_counter() - drawn)
+                if measure and len(draw_times) == 20:
+                    print_times(draw_times, send_times)
+                    draw_times = []
+                    send_times = []
             sleep(0.01)                             # 10ms마다 버튼을 읽는다
     finally:                                        # Ctrl+C로 끝나도 백라이트는 끈다
-        backlight.value = False
+        joystick.backlight.value = False
+
+
+def print_times(draw_times, send_times):
+    """측정 결과: 평균 그리기 시간, 평균 전송 시간 (밀리초)."""
+    draw_ms = sum(draw_times) / len(draw_times) * 1000
+    send_ms = sum(send_times) / len(send_times) * 1000
+    print(f"화면 {len(draw_times)}장 평균: 그리기 {draw_ms:.1f}ms, SPI 전송 {send_ms:.1f}ms, "
+          f"합계 {draw_ms + send_ms:.1f}ms")
 
 
 def read_pressed(switches):

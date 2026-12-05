@@ -1,29 +1,38 @@
-"""사건(!) 하나. 내용(방, 사람, 장면, 선택지, 조건)은 story.json의 "events"에 적혀 있고,
+"""사건 하나. 내용(사람, 장면, 선택지, 조건)은 story.json의 "events"에 적혀 있고,
 Event는 "오늘 일어날 수 있나?", "지금 고를 수 있는 선택지는?"에 스스로 답한다.
 
-    event = EVENTS["signal"]     # game.py가 story.json을 읽어 만들어 둔 사건
-    event.can_happen(game)       # 오늘 일어날 수 있나
-    event.choices(game)          # 지금 고를 수 있는 선택지
+    {"id": "lair", "title": "놈의 굴", "who": ["잭"], "day": 16,
+     "if": ["…"], "unless": ["…"],          ← 기억 조건 (이전 선택에 따라 열리거나 막힌다)
+     "affinity_min": {"도윤": 7},            ← 호감도 조건 (그 사람을 많이 믿게 했을 때만)
+     "scene": [["잭", "대사"], ...],
+     "choices": [{"text": "…", "needs": ["소피아"], "effects": {"food": -1},
+                  "hp": {"잭": -1}, "affinity": {"잭": 1}, "remember": ["굴_발견"], "result": [...]}]}
+
+    선택지와 장비: "needs_item": ["공구"]    ← 그 장비를 가지고 있어야 보인다
+                   "uses_item": ["조명탄"]   ← 고르면 그 장비를 쓴다 (없어진다)
+                   "gives_item": ["붕대"]    ← 고르면 그 장비를 얻는다
+
+    호감도에 따라 달라지는 사건: 그 사람의 표정(웃음 7~ / 무표정 / 찡그림 ~3)이 갈림길이다.
+        "mood": "카이"                       ← 이 사람의 표정을 본다
+        "scene_smile": [...], "scene_frown": [...]     ← 표정에 따라 다른 장면 (없으면 "scene")
+        선택지 안 "result_smile", "result_frown"        ← 표정에 따라 다른 결과 대사 (없으면 "result")
+        선택지 안 "affinity_min": {"도윤": 7}           ← 그만큼 믿어야 보이는 선택지
+        선택지 안 "affinity_max": {"잭": 3}             ← 그만큼 미움받을 때만 보이는 선택지
 """
 
 
 class Event:
     def __init__(self, data):
         self.id = data["id"]
-        self.title = data["title"]                      # 선택지 화면 위에 뜨는 제목
-        self.room = data["room"]                        # 사건이 일어나는 방
-        self.who = data["who"]                          # 엮인 사람 (모두 배에 있어야 일어난다)
-        self.gather = data.get("gather", False)         # True면 엮인 사람들이 그날 그 방에 모인다
+        self.title = data["title"]                      # 선택지 위에 뜨는 제목
+        self.who = data["who"]                          # 엮인 사람 (모두 살아 있어야 일어난다)
         self.day = data.get("day", 1)                   # 이 날부터 일어날 수 있다
-        self.affinity_min = data.get("affinity_min", {})  # {"도윤": 7}: 호감도가 이만큼 돼야 (개인 사건)
-        self.engine_min = data.get("engine_min", 0)     # 엔진이 이만큼 고쳐진 뒤에 (출발 직전 사건)
+        self.affinity_min = data.get("affinity_min", {})
         self.requires = data                            # "if" / "unless" 기억 조건 (memory.py)
         self.scene = data["scene"]                      # 선택지 전에 나오는 대사
         self.options = data["choices"]                  # 선택지 전부 (조건 따지기 전)
-        self.omen = data.get("omen", "")                # 그날 아침 일지 마지막 쪽의 전조
-
-    def involves(self, name):
-        return name in self.who
+        self.mood = data.get("mood")                    # 이 사람의 표정에 따라 장면·결과가 달라진다 (없으면 None)
+        self.data = data                                # 표정별 장면을 찾을 때 쓴다
 
     def can_happen(self, game):
         """오늘 일어날 수 있나. 조건을 하나씩 확인하고, 하나라도 안 맞으면 바로 False."""
@@ -31,25 +40,59 @@ class Event:
             return False
         if game.day < self.day:
             return False
-        if game.engine < self.engine_min:
-            return False
-        for name in self.who:                    # 엮인 사람이 모두 배에 있어야
-            if not game.on_ship(name):
+        for name in self.who:                    # 엮인 사람이 모두 살아 있어야
+            if game.find(name).dead:
                 return False
-        for name in self.affinity_min:           # 개인 사건: 그 사람의 호감도
+        for name in self.affinity_min:           # 그 사람의 호감도가 충분해야
             if game.find(name).affinity < self.affinity_min[name]:
                 return False
         return game.memory.allows(self.requires)
 
     def choices(self, game):
-        """지금 고를 수 있는 선택지. "needs"에 적힌 사람이 배에 없거나 기억 조건이 안 맞으면 숨긴다.
-        (예: "레아에게 맡긴다"는 레아가 깨어 있어야 보인다)"""
+        """지금 고를 수 있는 선택지. "needs"에 적힌 사람이 죽었거나, "needs_item"의 장비가 없거나,
+        기억 조건이 안 맞으면 숨긴다."""
         available = []
         for choice in self.options:
-            everyone_here = True
+            possible = True
             for name in choice.get("needs", []):
-                if not game.on_ship(name):
-                    everyone_here = False
-            if everyone_here and game.memory.allows(choice):
+                if game.find(name).dead:
+                    possible = False
+            for item in choice.get("needs_item", []):
+                if game.items[item] == 0:
+                    possible = False
+            for name in choice.get("affinity_min", {}):         # 그만큼 믿어야 보인다
+                if game.find(name).affinity < choice["affinity_min"][name]:
+                    possible = False
+            for name in choice.get("affinity_max", {}):         # 그만큼 미움받을 때만 보인다
+                if game.find(name).affinity > choice["affinity_max"][name]:
+                    possible = False
+            if possible and game.memory.allows(choice):
                 available.append(choice)
         return available
+
+    def face(self, game):
+        """이 사건이 보는 사람의 표정. "mood"가 없거나 그 사람이 죽었으면 "무표정"."""
+        if self.mood is None:
+            return "무표정"
+        person = game.find(self.mood)
+        if person.dead:
+            return "무표정"
+        return person.face
+
+    def scene_for(self, game):
+        """오늘 보여 줄 장면. 웃음이면 "scene_smile", 찡그림이면 "scene_frown" (적혀 있을 때만)."""
+        face = self.face(game)
+        if face == "웃음" and "scene_smile" in self.data:
+            return self.data["scene_smile"]
+        if face == "찡그림" and "scene_frown" in self.data:
+            return self.data["scene_frown"]
+        return self.scene
+
+    def result_for(self, game, choice):
+        """고른 선택지의 결과 대사. 장면과 같은 규칙으로 표정에 따라 고른다."""
+        face = self.face(game)
+        if face == "웃음" and "result_smile" in choice:
+            return choice["result_smile"]
+        if face == "찡그림" and "result_frown" in choice:
+            return choice["result_frown"]
+        return choice.get("result", [])

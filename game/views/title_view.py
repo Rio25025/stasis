@@ -15,16 +15,15 @@ class TitleView:
     def draw_title(self, image, app):
         """함교 그림 가운데를 배경으로 제목과 메뉴. 메뉴 순서는 controller.title_items()와 같다."""
         renderer = self.renderer
-        bridge = renderer.art.get("함교")
-        if bridge is not None:
-            left = (bridge.width - 240) // 2
-            image.paste(bridge.crop((left, 0, left + 240, 240)), (0, 0))
+        if renderer.bridge is not None:
+            left = (renderer.bridge.width - 240) // 2
+            image.paste(renderer.bridge.crop((left, 0, left + 240, 240)), (0, 0))
         draw = ImageDraw.Draw(image)
         draw.rectangle((12, 40, 228, 87), fill=BG)
-        renderer.text(draw, (20, 48), "STASIS / 30", ACCENT, renderer.large)
+        renderer.text(draw, (20, 48), "DORMANT", ACCENT, renderer.large)
         draw.rectangle((14, 92, 228, 139), fill=BG)
-        renderer.text(draw, (19, 97), "선장 인격 복원 완료", INK, renderer.small)
-        renderer.text(draw, (19, 117), "항성 폭풍까지 30일", MUTED, renderer.small)
+        renderer.text(draw, (19, 97), "네 사람, 통조림, 14일", INK, renderer.small)
+        renderer.text(draw, (19, 117), "선택은 쌓인다", MUTED, renderer.small)
         draw.rectangle((0, 145, 239, 239), fill=BG)
         for number, item in enumerate(app.title_items()):
             renderer.row(draw, 150 + number * 22, LABELS[item], number == app.cursor)
