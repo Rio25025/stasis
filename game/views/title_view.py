@@ -14,6 +14,8 @@ class TitleView:
 
     def draw_title(self, image, app):
         """함교 그림 가운데를 배경으로 제목과 메뉴. 메뉴 순서는 controller.title_items()와 같다."""
+        # 부르는 곳: screen.py Renderer.draw (app.screen == "title")
+        # 읽는 것  : app.title_items() (메뉴), app.cursor (고른 줄), app.message (알림)
         renderer = self.renderer
         if renderer.bridge is not None:
             left = (renderer.bridge.width - 240) // 2
@@ -32,6 +34,8 @@ class TitleView:
 
     def draw_scenes(self, image, app):
         """발표 장면 목록: scenes/ 폴더의 저장 파일마다 장면 이름 한 줄 (8개까지)."""
+        # 부르는 곳: screen.py Renderer.draw (app.screen == "scenes")
+        # 읽는 것  : app.scene_files() (파일 목록), game.py Game.read_label (장면 이름)
         draw = ImageDraw.Draw(image)
         self.renderer.text(draw, (14, 12), "발표 장면", ACCENT)
         files = app.scene_files()

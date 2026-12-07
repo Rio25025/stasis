@@ -19,6 +19,9 @@ AFFINITY_MAX = 10      # 호감도: 선장을 얼마나 좋아하고 따르나 (
 
 @dataclass   # 아래 칸 목록을 보고 __init__(), 비교(==), 출력을 자동으로 만들어 준다
 class Crew:
+    # 만드는 곳: game.py Game.__init__ (4명), Game.load (저장에서 되살릴 때)
+    # 바꾸는 곳: game.py (resolve, _eat, _starve, _explore, change_hp)
+    # 읽는 곳  : event.py (조건, 표정), views/ (하트, 얼굴, 상태 글자), diary.py (일지 문장)
     name: str                  # 이름 (꼭 줘야 한다. 나머지는 처음 값이 있다)
     hp: int = HP_MAX           # 체력 (하트 개수)
     affinity: int = 5          # 호감도 (처음은 보통)
@@ -43,6 +46,7 @@ class Crew:
     @property
     def face(self):
         """호감도를 얼굴로: 웃음(7~) / 무표정(4~6) / 찡그림(~3)."""
+        # 읽는 곳: event.py face (표정별 장면), screen.py face (초상화 표정), views/ration_view.py (머리 위 표정 아이콘)
         if self.affinity >= 7:
             return "웃음"
         if self.affinity >= 4:
@@ -51,6 +55,7 @@ class Crew:
 
     def change_hp(self, amount):
         """체력을 바꾼다 (0~5 사이로). 이번에 0이 됐으면 True(죽음)를 돌려준다."""
+        # 부르는 곳: game.py change_hp (죽음 처리까지 함께), game.py _eat (회복 +1)
         before = self.hp
         self.hp = self.hp + amount
         if self.hp > HP_MAX:
@@ -61,6 +66,7 @@ class Crew:
 
     def change_affinity(self, amount):
         """호감도를 바꾼다 (0~10 사이로)."""
+        # 부르는 곳: game.py resolve (사건 결과), _starve (이틀 굶김), change_hp (동료가 죽음)
         self.affinity = self.affinity + amount
         if self.affinity > AFFINITY_MAX:
             self.affinity = AFFINITY_MAX

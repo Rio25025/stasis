@@ -22,6 +22,8 @@ Event는 "오늘 일어날 수 있나?", "지금 고를 수 있는 선택지는?
 
 
 class Event:
+    # 만드는 곳: game.py 맨 위  EVENTS[id] = Event(data)  (story.json 사건 38개, 시작할 때 한 번)
+    # 묻는 곳  : game.py pick_events(can_happen), choices, resolve(result_for) / controller.py event_pages(scene_for)
     def __init__(self, data):
         self.id = data["id"]
         self.title = data["title"]                      # 선택지 위에 뜨는 제목
@@ -36,6 +38,9 @@ class Event:
 
     def can_happen(self, game):
         """오늘 일어날 수 있나. 조건을 하나씩 확인하고, 하나라도 안 맞으면 바로 False."""
+        # 부르는 곳: game.py pick_events (매일, 사건마다)
+        # 받는 것  : game = 지금 게임 상태
+        # 돌려줌   : True면 오늘 후보에 들어간다
         if self.id in game.done_events:          # 같은 사건은 한 번만
             return False
         if game.day < self.day:
@@ -51,6 +56,8 @@ class Event:
     def choices(self, game):
         """지금 고를 수 있는 선택지. "needs"에 적힌 사람이 죽었거나, "needs_item"의 장비가 없거나,
         기억 조건이 안 맞으면 숨긴다."""
+        # 부르는 곳: game.py choices ← controller.py _journal(고를 때), views/journal_view.py _choice(그릴 때)
+        # 돌려줌   : 보여 줄 선택지 사전 목록. 고른 줄 번호는 이 목록 기준이다
         available = []
         for choice in self.options:
             possible = True
@@ -72,6 +79,8 @@ class Event:
 
     def face(self, game):
         """이 사건이 보는 사람의 표정. "mood"가 없거나 그 사람이 죽었으면 "무표정"."""
+        # 부르는 곳: scene_for, result_for
+        # 묻는 곳  : crew.py Crew.face (호감도 7 이상 웃음 / 4~6 무표정 / 3 이하 찡그림)
         if self.mood is None:
             return "무표정"
         person = game.find(self.mood)
@@ -81,6 +90,8 @@ class Event:
 
     def scene_for(self, game):
         """오늘 보여 줄 장면. 웃음이면 "scene_smile", 찡그림이면 "scene_frown" (적혀 있을 때만)."""
+        # 부르는 곳: controller.py event_pages
+        # 돌려줌   : 장면 대사 목록 → controller가 text_pages로 쪽을 만든다
         face = self.face(game)
         if face == "웃음" and "scene_smile" in self.data:
             return self.data["scene_smile"]
@@ -90,6 +101,8 @@ class Event:
 
     def result_for(self, game, choice):
         """고른 선택지의 결과 대사. 장면과 같은 규칙으로 표정에 따라 고른다."""
+        # 부르는 곳: game.py resolve (효과를 적용하기 전에)
+        # 돌려줌   : 결과 대사 목록 → resolve가 controller.py _journal로 돌려준다
         face = self.face(game)
         if face == "웃음" and "result_smile" in choice:
             return choice["result_smile"]

@@ -10,6 +10,8 @@ story.json의 "endings"에 위에서부터 적힌 순서로 보고, 처음으로
 
 
 class Ending:
+    # 만드는 곳: game.py 맨 위  ENDINGS.append(Ending(data))  (story.json 순서 그대로)
+    # 묻는 곳  : game.py choose_ending → matches
     def __init__(self, data):
         self.id = data["id"]
         self.title = data["title"]                  # 엔딩 화면의 큰 제목
@@ -20,6 +22,9 @@ class Ending:
         self.scene = data.get("scene", [])          # 엔딩 장면 대사
 
     def matches(self, game, when):
+        # 부르는 곳: game.py choose_ending (엔딩 목록을 위에서부터 하나씩)
+        # 받는 것  : game = 지금 게임, when = "last_day"(14일 버팀) 또는 "dead"(전멸)
+        # 돌려줌   : 조건이 다 맞으면 True → 그 엔딩으로 결정
         if self.when != when:
             return False
         if self.lost_max is not None and len(game.dead_crew()) > self.lost_max:

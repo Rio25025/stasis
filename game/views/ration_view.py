@@ -61,6 +61,10 @@ class RationView:
         self.renderer = renderer
 
     def draw(self, image, app):
+        # 부르는 곳: screen.py Renderer.draw (app.screen == "ration")
+        # 읽는 것  : app.cursor (고른 칸), app.fed (켜진 깡통), app.explorer·app.item (배낭·장비 칸),
+        #            app.game (식량, 장비, 선원 체력·호감도)
+        # 결과     : 방 → 선반 → 상자 → 네 사람 → 위 띠 → 아래 띠 순서로 덧그린다
         game = app.game
         self._room(image)
         self._rack(image, game)
@@ -213,7 +217,7 @@ class RationView:
             if face is not None:
                 image.paste(face, (left + 4, BAR_Y + 6), face)
             hungry = person.name not in app.fed               # 안 먹이고 보내면 더 위험하다
-            risk = app.game.trip_risk(person, app.item, hungry)
+            risk = app.game.trip_risk(person, app.item, hungry)   # → game.py trip_risk (밤에 실제 탐험과 같은 계산)
             color = MUTED
             if risk >= 40:
                 color = BAD

@@ -36,8 +36,13 @@ def load(path, mode):
 
 
 class Renderer:
+    # 만드는 곳: main.py  renderer = Renderer()
+    # 부르는 곳: bonnet.py 반복문 renderer.draw(app) (PC는 main.py show)
+    #            controller.py text_pages가 빌려 간 paginate (main.py에서 Controller에 넘겨줌)
+    # 규칙     : 게임 상태(app, app.game)는 읽기만 한다. 바꾸는 건 Controller와 Game뿐
     def __init__(self):
-        font = find_font()
+        # 결과: 폰트 3가지, 그림 전부, 화면 담당 4개(views/)가 준비된다
+        font = find_font()                            # → style.py find_font (한글 글꼴 경로)
         self.font = ImageFont.truetype(font, 13)      # 보통 글자
         self.small = ImageFont.truetype(font, 11)     # 작은 글자 (이름, 숫자)
         self.large = ImageFont.truetype(font, 25)     # 큰 글자 (제목)
@@ -97,7 +102,11 @@ class Renderer:
 
     def draw(self, app):
         """지금 화면(app.screen)에 맞는 그림 한 장."""
-        image = Image.new("RGB", (SIZE, SIZE), BG)
+        # 부르는 곳: bonnet.py 반복문 ④ (버튼을 눌렀을 때), main.py show (PC)
+        # 받는 것  : app = Controller (screen, cursor, pages ... 와 app.game을 읽는다)
+        # 보내는 곳: app.screen에 맞는 views/ 화면 담당 (controller.py handle과 같은 생각)
+        # 돌려줌   : 240×240 Pillow 그림 → bonnet.py가 display.image()로 LCD에 보낸다
+        image = Image.new("RGB", (SIZE, SIZE), BG)    # 빈 도화지. 아래 화면 담당이 여기에 그린다
         if app.screen == "title":
             self.title.draw_title(image, app)
         elif app.screen == "scenes":
@@ -111,6 +120,7 @@ class Renderer:
         return image
 
     # ------------------------------------------------------------ 여러 화면이 같이 쓰는 도구
+    # 아래 함수들은 views/ 화면 담당들이 self.renderer.text(...)처럼 빌려 쓴다
     def text(self, draw, xy, value, color=INK, font=None):
         """화면 글자는 모두 이 함수로 그린다. 숫자도 str()로 바꿔 준다."""
         if font is None:
@@ -139,6 +149,8 @@ class Renderer:
 
     def face(self, game, name, size):
         """초상화를 size×size로. 선원이면 호감도에 맞는 표정 (없으면 기본 표정)."""
+        # 부르는 곳: views/ (일지 대사의 작은 얼굴, 배급 화면 위 띠와 배낭 칸, 엔딩 화면)
+        # 묻는 곳  : crew.py Crew.face (웃음/무표정/찡그림) → FACE_PORTRAIT로 그림 파일 표정 이름
         expression = "기본"
         person = game.find(name)
         if person is not None:
@@ -167,6 +179,8 @@ class Renderer:
 
     def wrap(self, text, width, font=None):
         """띄어쓰기 단위로 줄을 바꾼다. 한 낱말이 한 줄보다 길면 글자 단위로 자른다."""
+        # 부르는 곳: paginate (대사), views/journal_view.py _diary (일지 글)
+        # 돌려줌   : 줄 목록. font.getlength()로 실제 픽셀 폭을 재서 width를 넘지 않게 자른다
         if font is None:
             font = self.font
         lines = []
@@ -192,6 +206,10 @@ class Renderer:
 
     def paginate(self, dialogue):
         """대사를 일지 한 쪽(6줄)씩 나눈다. [(말하는 사람, [줄들]), ...]"""
+        # 부르는 곳: controller.py text_pages (Controller가 self.paginate로 빌려 가지고 있다)
+        #            줄 바꿈은 폰트를 아는 Renderer만 할 수 있어서 이 함수를 빌려준다
+        # 받는 것  : dialogue = [["말하는 사람", "대사"], ...]
+        # 돌려줌   : [(말하는 사람, [6줄 이하]), ...]. 대사 하나가 길면 여러 쪽, 다른 사람 대사는 항상 새 쪽
         pages = []
         for speaker, text in dialogue:
             lines = self.wrap(text, TEXT_WIDTH)

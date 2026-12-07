@@ -12,6 +12,21 @@
 Game은 Controller(입력)나 Renderer(그림)를 모른다. 그래서 화면 없이도 시험할 수 있다.
 """
 
+# [이 파일의 자리]
+#   만드는 곳 : controller.py  self.game = Game()  (새로 시작) / Game.load(경로) (이어서 하기)
+#   부르는 곳 : Controller가 규칙이 필요할 때마다 self.game.함수() 로 묻는다
+#   읽는 곳   : views/ 화면들이 app.game.day, food, crew, items 등을 읽어 그린다 (바꾸지는 않는다)
+#
+# [Controller → Game 으로 오는 부탁]
+#   start      → pick_events()             오늘 사건 고르기          → self.today
+#   _journal   → choices(), resolve()      선택지 보기 / 고른 결과 적용 → 식량·체력·호감도·기억·장비
+#   close_journal → default_fed()          배급 화면 처음 값
+#   night      → end_day(), save()         밤 정산, 저장              → 다음 날 또는 self.ending
+#   morning    → diary_pages()             어젯밤 일을 일지 쪽으로
+#
+# [사람 하나의 일]은 crew.py Crew, [사건 하나의 조건]은 event.py Event,
+# [기억]은 memory.py Memory, [엔딩 하나의 조건]은 ending.py Ending이 스스로 판단한다.
+
 import json
 import random
 from dataclasses import asdict
@@ -25,9 +40,10 @@ from memory import Memory
 from story import STORY
 
 # story.json의 사건과 엔딩을 객체로 바꿔 둔다.
+# (이 파일이 처음 import될 때 한 번만 실행된다. controller.py, views/도 EVENTS를 가져다 쓴다)
 EVENTS = {}
 for data in STORY["events"]:
-    EVENTS[data["id"]] = Event(data)
+    EVENTS[data["id"]] = Event(data)          # {"signal": Event, "expedition_idea": Event, ...} 38개
 ENDINGS = []                     # 엔딩은 순서가 중요해서 목록 (위에서부터 조건을 본다)
 for data in STORY["endings"]:
     ENDINGS.append(Ending(data))
@@ -47,6 +63,8 @@ DEADLINE = 14          # 이 날 밤이 지나면 엔딩
 def priority(event):
     """사건을 고르는 순위. 작을수록 먼저. 예정일이 빠를수록(밀린 사건일수록) 먼저,
     호감도 조건이 있는 개인 사건은 100을 더해 다른 사건이 다 들어간 뒤에 들어간다."""
+    # 부르는 곳: pick_events의 candidates.sort(key=priority) (사건마다 한 번씩)
+    # 돌려줌   : 순위 숫자 (작을수록 앞)
     if len(event.affinity_min) > 0:
         return event.day + 100
     return event.day
@@ -57,6 +75,8 @@ class Game:
 
     def __init__(self):
         """새 게임의 시작값."""
+        # 부르는 곳: controller.py (Controller 만들 때, start), load
+        # 결과     : 1일 차, 식량 9, 선원 4명(crew.py Crew), 빈 기억(memory.py Memory), 시작 장비
         self.day = 1
         self.food = START_FOOD
         self.crew = []                 # 선원 4명
@@ -74,12 +94,15 @@ class Game:
     # ------------------------------------------------------------ 선원 찾기
     def find(self, name):
         """이름으로 선원 객체를 찾는다. 예) game.find("잭").hp"""
+        # 부르는 곳: 거의 모든 곳 (event.py, views/, 이 파일 안)
+        # 돌려줌   : Crew 객체 (없으면 None)
         for person in self.crew:
             if person.name == name:
                 return person
         return None
 
     def alive_crew(self):
+        # 돌려줌: 살아 있는 Crew 목록 (배급, 탐험 후보, "모두" 효과, 평균 호감도에 쓴다)
         people = []
         for person in self.crew:
             if not person.dead:
@@ -87,6 +110,7 @@ class Game:
         return people
 
     def dead_crew(self):
+        # 돌려줌: 죽은 Crew 목록 (ending.py에서 잃은 사람 수를 셀 때 쓴다)
         people = []
         for person in self.crew:
             if person.dead:
@@ -95,6 +119,7 @@ class Game:
 
     def average_affinity(self):
         """살아 있는 사람들의 평균 호감도 (아무도 없으면 0)."""
+        # 부르는 곳: ending.py matches (반란 엔딩 조건 affinity_max)
         people = self.alive_crew()
         if len(people) == 0:
             return 0
@@ -105,14 +130,19 @@ class Game:
 
     def days_left(self):
         """폭풍까지 남은 날 (오늘 포함). 마지막 날(14일 차) 아침이면 1."""
+        # 부르는 곳: diary.py (폭풍 경고 쪽, {남은날} 채우기)
         return DEADLINE - self.day + 1
 
     # ------------------------------------------------------------ 체력과 죽음
     def change_hp(self, person, amount):
         """체력을 바꾼다. 0이 되면 죽고, 동료들이 선장을 덜 따른다 (친한 사이면 더)."""
+        # 부르는 곳: resolve(사건 결과), _starve(굶음), _explore(탐험 부상)
+        # 받는 것  : person = Crew, amount = 바꿀 양 (예: -1)
+        # 결과     : person.hp가 바뀜 (crew.py change_hp). 이번에 죽으면 dead = True,
+        #            notes에 "death" 메모 (→ 다음 날 일지), 살아 있는 동료 호감도 -1 (친했으면 -2)
         if person.dead:
             return
-        died = person.change_hp(amount)
+        died = person.change_hp(amount)        # → crew.py: 0이 됐으면 True
         if not died:
             return
         person.dead = True
@@ -128,9 +158,13 @@ class Game:
         """조건이 맞는 사건 중 최대 EVENTS_PER_DAY개. 한 사람이 두 사건에 엮이지 않게 한다.
         밀린 사건(예정일이 빠른 것)이 먼저, 개인 사건은 자리가 남을 때. 같은 순위끼리는 섞는다.
         운은 날짜로 정한다: 같은 날이면 다시 불러와도 같은 사건이 나온다."""
+        # 부르는 곳: controller.py start (1일 차), end_day (다음 날로 넘어갈 때)
+        # 묻는 곳  : event.py can_happen (날짜, 생존, 호감도, 기억 조건)
+        # 결과     : self.today = 오늘 사건 id 목록, self.done_events에도 추가
+        #            → controller가 event_pages로 장면 쪽과 선택지 쪽을 만든다
         candidates = []
         for event in EVENTS.values():
-            if event.can_happen(self):
+            if event.can_happen(self):                  # → event.py can_happen
                 candidates.append(event)
         random.Random(self.day).shuffle(candidates)     # 날짜를 씨앗으로 섞는다
         candidates.sort(key=priority)                   # 순위대로 줄 세운다 (같은 순위는 섞인 순서 그대로)
@@ -150,14 +184,20 @@ class Game:
                     busy.append(name)
 
     def choices(self, event_id):
+        # 부르는 곳: controller.py _journal (선택지 쪽), views/journal_view.py _choice (보기 그리기)
+        # 돌려줌   : 지금 고를 수 있는 선택지 목록 (event.py choices가 조건으로 거른 것)
         return EVENTS[event_id].choices(self)
 
     def resolve(self, event_id, number):
         """선택지를 고른다. 효과를 적용하고 결과 대사를 돌려준다.
         효과: 식량("effects"), 체력("hp"), 호감도("affinity"), 기억("remember"). "모두" = 살아 있는 사람 전부.
         결과 대사는 효과를 적용하기 전의 표정으로 고른다 (장면을 본 그 표정 그대로)."""
+        # 부르는 곳: controller.py _journal (선택지 쪽에서 A)
+        # 받는 것  : event_id = 사건 이름, number = 고른 줄 번호 (controller의 cursor)
+        # 결과     : self.food, 선원 hp·affinity, self.memory, self.items가 바뀐다
+        # 돌려줌   : 결과 대사 → controller가 text_pages로 쪽을 만들어 선택지 쪽 자리에 끼운다
         choice = self.choices(event_id)[number]
-        result = EVENTS[event_id].result_for(self, choice)
+        result = EVENTS[event_id].result_for(self, choice)    # → event.py result_for (표정에 맞는 결과 대사)
         self.food = self.food + choice.get("effects", {}).get("food", 0)
         if self.food < 0:
             self.food = 0
@@ -168,9 +208,9 @@ class Game:
         affinity_table = choice.get("affinity", {})
         for name in affinity_table:
             for person in self._targets(name):
-                person.change_affinity(affinity_table[name])
+                person.change_affinity(affinity_table[name])  # → crew.py change_affinity (0~10)
         for fact in choice.get("remember", []):
-            self.memory.remember(fact, self.day)
+            self.memory.remember(fact, self.day)          # ★ 기억 → 뒤의 사건(if/unless)과 엔딩 조건이 된다
         for item in choice.get("uses_item", []):
             self.items[item] = self.items[item] - 1
         for item in choice.get("gives_item", []):
@@ -179,6 +219,8 @@ class Game:
 
     def _targets(self, name):
         """사건 결과의 이름: "모두"면 살아 있는 사람 전부, 아니면 그 사람 (죽었으면 아무도 없음)."""
+        # 부르는 곳: resolve
+        # 돌려줌   : Crew 목록
         if name == "모두":
             return self.alive_crew()
         person = self.find(name)
@@ -189,6 +231,8 @@ class Game:
     # ------------------------------------------------------------ 저녁: 배급과 밤
     def default_fed(self):
         """배급 화면의 처음 값: 식량이 되는 만큼 앞사람부터 먹인다."""
+        # 부르는 곳: controller.py close_journal (배급 화면으로 갈 때)
+        # 돌려줌   : 이름 목록 → controller.fed (배급 화면에서 켜진 깡통)
         names = []
         for person in self.alive_crew():
             if len(names) < self.food:
@@ -199,6 +243,11 @@ class Game:
         """밤: 먹은 사람은 회복에 가까워지고, 못 먹은 사람은 체력이 깎인다 (이틀 연속이면 호감도도).
         explorer(이름)가 있으면 item(장비 이름 또는 None)을 들고 밤사이 탐험을 다녀온다.
         마지막 날 밤이 지났거나 모두 죽었으면 엔딩, 아니면 다음 날 사건을 고른다."""
+        # 부르는 곳: controller.py night (배급 화면에서 달을 눌렀을 때)
+        # 받는 것  : fed = 먹일 사람 이름들, explorer = 탐험 갈 사람 이름, item = 들고 갈 장비
+        #            (셋 다 배급 화면에서 controller가 모아 둔 것)
+        # 결과     : self.notes = 어젯밤 메모 (→ 다음 날 아침 diary_pages가 글로 바꾼다)
+        #            끝났으면 self.ending = 엔딩 id, 아니면 self.day + 1 하고 pick_events로 self.today
         self.notes = []
         for person in self.alive_crew():
             if person.name in fed and self.food > 0:
@@ -217,6 +266,8 @@ class Game:
 
     def _eat(self, person):
         """통조림 하나를 먹는다. 이틀 연속 먹으면 체력 +1 (친한 사람이 살아 있으면 하루만에)."""
+        # 부르는 곳: end_day
+        # 결과     : self.food - 1, person.hungry = 0, rest + 1, 회복했으면 hp + 1과 "healed" 메모
         self.food = self.food - 1
         person.hungry = 0
         person.rest = person.rest + 1
@@ -231,6 +282,8 @@ class Game:
 
     def _starve(self, person):
         """굶는다: 체력 −1. 하루는 참아 주지만, 이틀 연속 굶기면 그때부터 호감도도 −1."""
+        # 부르는 곳: end_day
+        # 결과     : person.hungry + 1, "starved" 메모, 이틀째부터 호감도 -1, change_hp(-1)
         person.hungry = person.hungry + 1
         person.rest = 0
         if person.hungry >= 3:
@@ -245,6 +298,8 @@ class Game:
     def trip_risk(self, person, item, hungry):
         """다칠 확률(%). 조명탄이면 낮고, 오늘 밤 굶었거나(hungry) 약하면 높다.
         배급 화면도 이걸로 위험을 미리 보여 준다 (hungry = 오늘 밤 안 먹이기로 했는지)."""
+        # 부르는 곳: _explore (실제 탐험), views/ration_view.py _bar (배낭 칸에 "위험 N%" 미리 보기)
+        # 돌려줌   : 확률 숫자 (예: 30)
         if item == "조명탄":
             risk = FLARE_RISK
         else:
@@ -258,6 +313,10 @@ class Game:
     def _explore(self, person, item):
         """밤사이 탐험. 굴림(1~100)이 위험 이하면 다친다.
         같은 날 같은 사람이면 저장을 다시 불러와도 결과가 같다 (날짜와 이름이 굴림의 씨앗)."""
+        # 부르는 곳: end_day (탐험 갈 사람이 있을 때)
+        # 받는 것  : person = 탐험 가는 Crew, item = 장비 이름 또는 None
+        # 결과     : self.food 증가(2~4, 공구 +2, 다치면 절반), 장비 소모·획득,
+        #            다치면 change_hp(-2 또는 붕대면 -1), notes에 trip_ok / trip_hurt / trip_lost / trip_item
         if item is not None and self.items[item] == 0:
             item = None                                   # 없는 장비는 들고 갈 수 없다
         roll = random.Random(f"{self.day}-{person.name}").randint(1, 100)
@@ -290,17 +349,25 @@ class Game:
 
     def diary_pages(self):
         """오늘 아침 선장 일지 쪽들."""
+        # 부르는 곳: controller.py morning
+        # 보내는 곳: diary.py Diary.write (self.notes = 어젯밤 메모를 넘긴다)
+        # 돌려줌   : [{"kind": "diary", "icon": ..., "text": ...}, ...] 최대 3쪽
         return Diary(self).write(self.notes)
 
     # ------------------------------------------------------------ 엔딩
     def choose_ending(self, when):
         """끝나는 방식(when)에 맞는 엔딩 중 처음으로 조건이 맞는 것의 id."""
+        # 부르는 곳: end_day (전멸이면 "dead", 14일째 밤이면 "last_day")
+        # 묻는 곳  : ending.py matches (죽은 수, 평균 호감도, 기억 조건)
+        # 돌려줌   : 엔딩 id → self.ending
         for ending in ENDINGS:
             if ending.matches(self, when):
                 return ending.id
         return when
 
     def ending_info(self):
+        # 부르는 곳: controller.py night (엔딩 장면 대사), views/ending_view.py (엔딩 제목)
+        # 돌려줌   : self.ending에 해당하는 Ending 객체
         for ending in ENDINGS:
             if ending.id == self.ending:
                 return ending
@@ -310,6 +377,8 @@ class Game:
     def save(self, path, label=""):
         """JSON 파일로 저장한다. label: 발표 장면 이름 (평소 저장에는 없다).
         새 파일(.tmp)을 다 쓴 뒤 바꿔 끼워서, 저장 중 전원이 나가도 예전 파일은 남는다."""
+        # 부르는 곳: controller.py night (매일 밤 자동 저장), tools/make_scenes.py (발표 장면 만들기)
+        # 결과     : path에 JSON 파일. 다음에 타이틀 메뉴에 "이어서 하기"가 생긴다
         crew = []
         for person in self.crew:
             crew.append(asdict(person))         # dataclass는 asdict()로 사전이 된다
@@ -324,6 +393,9 @@ class Game:
 
     @staticmethod   # Game.load(경로)처럼 객체 없이 불러서 새 Game을 만든다
     def load(path):
+        # 부르는 곳: controller.py load ("이어서 하기", 발표 장면)
+        # 돌려줌   : 저장 파일 내용으로 채운 새 Game → controller.game
+        #            형식 버전이 다르면 ValueError (controller가 받아서 "저장을 읽지 못했습니다")
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
         if payload.get("version") != Game.SAVE_VERSION:
             raise ValueError("저장 형식이 다릅니다.")
@@ -345,6 +417,7 @@ class Game:
     @staticmethod
     def read_label(path):
         """저장 파일의 장면 이름만 읽는다 (발표 장면 목록). 없으면 파일 이름."""
+        # 부르는 곳: views/title_view.py draw_scenes (발표 장면 목록의 글자)
         try:
             payload = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, ValueError):

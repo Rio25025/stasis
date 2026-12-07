@@ -10,6 +10,8 @@ class EndingView:
         self.renderer = renderer
 
     def draw(self, image, app):
+        # 부르는 곳: screen.py Renderer.draw (app.screen == "end")
+        # 읽는 것  : game.ending_info() (엔딩 제목), game.day, game.crew (살았나 죽었나)
         renderer = self.renderer
         game = app.game
         ending = game.ending_info()

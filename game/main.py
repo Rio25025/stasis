@@ -8,6 +8,20 @@
 이 파일은 규칙을 계산하지 않는다. 입력을 받아 Controller에 넘기고, Renderer가 그린 그림을 보여 준다.
 """
 
+# [전체 흐름 한눈에]  python main.py --bonnet 을 치면
+#
+#   main.py   main()
+#     ├─ Renderer()            screen.py   폰트·그림을 읽어 둔다 (화가)
+#     ├─ Controller(...)       controller.py  안에서 Game()도 만든다 (직원 + 주방)
+#     └─ run_bonnet(app, renderer, measure)   bonnet.py  여기서 끝날 때까지 돈다
+#
+#   bonnet.py 반복문 (10ms마다)
+#     ① read_pressed(switches)     핀 상태 → ["confirm"] 같은 버튼 이름 (날것)
+#     ② buttons.update(...)        inputs.py  떨림을 거르고 새로 눌린 것만
+#     ③ app.handle(action)         controller.py  지금 화면 담당 함수 → 필요하면 app.game(game.py)에 규칙을 묻는다
+#     ④ renderer.draw(app)         screen.py → views/  app 상태를 보고 240×240 그림 한 장
+#     ⑤ display.image(frame)       Joystick.py의 LCD로 SPI 전송 (그림이 바뀌었을 때만)
+
 import argparse
 from pathlib import Path
 from time import monotonic
@@ -28,6 +42,10 @@ KEYS = {
 def run_desktop(app, renderer, scale=2):
     """PC용 창. 240×240 그림을 scale배로 키워 보여 주고, 16ms마다 키보드를 읽는다.
     영상으로 찍을 땐 --scale 3 (720×720)이나 4 (960×960)로 크게 띄우면 화질이 좋다."""
+    # 부르는 곳: main() (--bonnet 없이 실행했을 때)
+    # 받는 것  : app = Controller, renderer = Renderer, scale = 창 배율
+    # 하는 일  : bonnet.py run_bonnet과 같은 순서. 버튼 대신 키보드, LCD 대신 tkinter 창
+    #            키 → Buttons(inputs.py) → app.handle → renderer.draw → 창에 표시
     import tkinter as tk
     from PIL import ImageTk
 
@@ -77,21 +95,23 @@ def run_desktop(app, renderer, scale=2):
 
 
 def main():
+    # 부르는 곳: 맨 아래 if __name__ == "__main__"
+    # 하는 일  : ① 명령어 옵션 읽기 → ② 화가(Renderer)와 직원(Controller) 만들기 → ③ LCD 또는 PC 창으로 출발
     parser = argparse.ArgumentParser(description="DORMANT")
     parser.add_argument("--bonnet", action="store_true", help="Adafruit 1.3인치 TFT Bonnet으로 실행")
     parser.add_argument("--new", action="store_true", help="새 게임으로 바로 시작")
     parser.add_argument("--measure", action="store_true", help="LCD 그리기·전송 시간 측정")
     parser.add_argument("--scale", type=int, default=2, help="PC 창 배율 (영상 녹화용으로 3이나 4)")
-    options = parser.parse_args()
-    renderer = Renderer()                               # 그리기
-    app = Controller(renderer.paginate, SAVE_PATH)      # 진행 (안에 Game = 규칙이 있다)
+    options = parser.parse_args()                       # 명령어를 읽어 options.bonnet, options.new ... 에 True/False
+    renderer = Renderer()                               # 그리기  → screen.py Renderer.__init__ (폰트, 그림 읽기)
+    app = Controller(renderer.paginate, SAVE_PATH)      # 진행 (안에 Game = 규칙이 있다)  → controller.py __init__
     if options.new:
-        app.start()
+        app.start()                                     # 타이틀 건너뛰고 바로 새 게임 → controller.py start
     if options.bonnet:
         from bonnet import run_bonnet          # GPIO 라이브러리는 파이에서만 불러온다
-        run_bonnet(app, renderer, options.measure)
+        run_bonnet(app, renderer, options.measure)      # → bonnet.py. 끌 때까지 여기서 돌아오지 않는다
     else:
-        run_desktop(app, renderer, options.scale)
+        run_desktop(app, renderer, options.scale)       # → 위의 run_desktop. 창을 닫을 때까지
 
 
 # 이 파일을 직접 실행했을 때만 main()을 부른다 (다른 파일이 import할 땐 실행하지 않는다).

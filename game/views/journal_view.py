@@ -24,6 +24,10 @@ class JournalView:
         self.renderer = renderer
 
     def draw(self, image, app):
+        # 부르는 곳: screen.py Renderer.draw (app.screen == "journal")
+        # 받는 것  : image = 빈 도화지, app = Controller
+        # 읽는 것  : app.pages[app.page_index] (controller가 만든 쪽), app.after_journal (제목), app.cursor (선택지)
+        # 결과     : image 위에 종이 + 제목 + 쪽 종류에 맞는 내용 + 쪽 번호
         renderer = self.renderer
         page = app.pages[app.page_index]
         draw = ImageDraw.Draw(image)
@@ -73,6 +77,7 @@ class JournalView:
 
     def _choice(self, draw, app, page):
         """선택지: 사건 제목과 고를 수 있는 것들. 고른 줄은 바탕을 칠한다."""
+        # 묻는 곳: game.py choices (controller.py _journal이 고를 때와 같은 목록이라 줄 번호가 맞는다)
         renderer = self.renderer
         renderer.text(draw, (28, 50), EVENTS[page["event"]].title, SOFT)
         for number, choice in enumerate(app.game.choices(page["event"])):

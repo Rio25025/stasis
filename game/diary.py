@@ -60,12 +60,17 @@ def fill(text, names, days_left=0, item=""):
 
 class Diary:
     """하루치 선장 일지를 만든다. 게임 상태는 읽기만 하고 바꾸지 않는다."""
+    # 만드는 곳: game.py diary_pages  Diary(self).write(self.notes)  (매일 아침)
+    # 받는 것  : game.notes = 어젯밤 end_day가 남긴 메모. 예) [["starved", "잭"], ["trip_ok", "카이"]]
+    # 돌려줌   : 일지 쪽 목록 → controller.py morning이 사건 쪽 앞에 붙인다
 
     def __init__(self, game):
         self.game = game
 
     def write(self, notes):
         """notes(어젯밤 메모 [[종류, 이름], ...] 주운 장비는 [종류, 이름, 장비])와 지금 상태로 쪽 목록을 만든다."""
+        # 순서: (2일 차면 첫날 쪽) → 어젯밤 일(_night) → 폭풍 경고 → 지금 상태(_status) → 아무것도 없으면 조용한 밤
+        # 결과: 앞에서부터 최대 3쪽
         pages = []
         if self.game.day == 2:
             pages.append(self._page("first_day", []))
@@ -80,6 +85,8 @@ class Diary:
 
     def _page(self, kind, names, item=""):
         """그 상황의 문장 중 하나로 쪽을 만든다. 날짜로 골라서 날마다 다른 문장이 나온다."""
+        # 받는 것: kind = 상황 이름 (story.json "diary"의 열쇠), names = 문장에 끼울 이름들
+        # 돌려줌 : {"kind": "diary", "icon": 아이콘 이름, "text": 완성된 문장} → views/journal_view.py _diary가 그린다
         variants = DIARY["pages"][kind]
         text = variants[self.game.day % len(variants)]
         icon = DIARY["icons"][kind].replace("{장비}", item)     # 주운 장비 쪽은 그 장비의 아이콘

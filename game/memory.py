@@ -12,6 +12,9 @@ from dataclasses import dataclass, field
 
 @dataclass
 class Memory:
+    # 만드는 곳: game.py Game.__init__ (빈 기억), Game.load (저장된 기억)
+    # 쓰는 곳  : game.py resolve → remember (선택지의 "remember")
+    # 묻는 곳  : event.py can_happen·choices, ending.py matches → allows (if/unless 조건)
     facts: dict = field(default_factory=dict)   # 기억 이름 → 기억한 날
 
     def remember(self, fact, day):

@@ -15,6 +15,8 @@ REPEAT = 0.15          # 그다음 반복 간격
 
 
 class Buttons:
+    # 만드는 곳: bonnet.py run_bonnet  buttons = Buttons()  (PC는 main.py run_desktop)
+    # 핵심: raw(방금 읽은 날것)와 stable(인정한 것)을 따로 둔다. raw가 25ms 그대로면 stable로 옮긴다
     def __init__(self):
         self.raw = []          # 방금 읽은 버튼 (떨리는 중일 수도 있다)
         self.stable = []       # 떨림이 끝났다고 인정한 버튼
@@ -23,6 +25,10 @@ class Buttons:
 
     def update(self, pressed, now):
         """지금 눌린 버튼(pressed)과 시각(now, 초)을 받아 확정된 입력 목록을 돌려준다."""
+        # 부르는 곳: bonnet.py 반복문 ② (PC는 main.py tick)
+        # 받는 것  : pressed = bonnet.py read_pressed가 준 날것 목록, now = 지금 시각(초)
+        # 돌려줌   : 이번에 처리할 입력 목록 → bonnet.py가 하나씩 app.handle(action)에 넘긴다
+        #            새로 눌려서 25ms 유지됐으면 ["confirm"], 방향키를 꾹 누르면 0.35초 뒤부터 0.15초마다 반복
         events = []
         for key in BUTTONS:
             down = key in pressed
